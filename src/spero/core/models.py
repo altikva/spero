@@ -46,11 +46,21 @@ class RemediationSpec(BaseModel):
     max_attempts: int = 2
 
 
+class BreakerSpec(BaseModel):
+    """Crash-loop breaker: after ``max_restarts`` successful remediations within
+    ``window_s`` seconds, the next failure trips it and remediation stops until a
+    human resets the target."""
+
+    max_restarts: int = Field(ge=1)
+    window_s: int = Field(ge=1)
+
+
 class TargetPolicy(BaseModel):
     name: str
     provider: str = "local"  # "local" or "ssh:[user@]host[:port]"
     probe: ProbeSpec
     remediations: list[RemediationSpec] = Field(default_factory=list)
+    breaker: BreakerSpec | None = None
 
     @field_validator("provider")
     @classmethod
@@ -74,6 +84,11 @@ class TargetPolicy(BaseModel):
         last = 0
         for spec in self.remediations:
             rem = build_remediation(spec)
+            if getattr(rem, "env", None) is not None and self.provider != "local":
+                raise ValueError(
+                    f"remediation {spec.type!r} sets env, which only the 'local' provider "
+                    f"supports (target {self.name!r} uses {self.provider!r})"
+                )
             if getattr(rem, "destructive", False) and spec.autonomy is Autonomy.auto:
                 raise ValueError(
                     f"remediation {spec.type!r} is destructive; autonomy 'auto' is not allowed "
