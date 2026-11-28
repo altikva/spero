@@ -16,11 +16,32 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-28
+
 ### Added
 
 - **Contributor License Agreement**: `CLA.md` and `CONTRIBUTING.md`. A `cla`
   check on every pull request asks contributors to sign once, by posting a
   comment, before their first contribution is merged.
+- **Crash-loop breaker**: an optional per-target `breaker: {max_restarts, window_s}`.
+  Once `max_restarts` successful remediations fall within `window_s` seconds,
+  the next failure trips it: no more remediation, a `breaker` event, an alert,
+  and a `tripped` status. The state lives in the store (`breaker_state` table),
+  so it survives a restart of `spero watch`. `spero reset <target>` clears it,
+  and `spero status` shows a Breaker column.
+- **`respawn` environment**: optional `env` (variables for the started
+  process) and `env_replace` (start from exactly those variables instead of
+  merging them). Only the `local` provider supports it; a policy that sets it on
+  `ssh` or `k8s` fails at load. Results and the AI approver prompt show the
+  variable names, never their values. Providers take a new `env_replace`
+  keyword in `Provider.run`.
+
+### Fixed
+
+- **`port` probe without `ss`**: the probe now falls back to `netstat -an`
+  where `ss` is missing (macOS, BSD, minimal Linux images) instead of always
+  failing. When neither tool exists, it reports that the sockets could not be
+  queried, a different message from "nothing listening".
 
 ### Security
 
@@ -28,6 +49,20 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   advisories, and it pulled in diskcache, which has an advisory with no fixed
   release; fastmcp 3 no longer depends on it. Spero has no MCP server yet, so no
   code changes.
+
+### Changed
+
+- The `mcp` extra now accepts fastmcp 4 (`fastmcp>=3.2,<5`).
+- The Docker image is built on `python:3.15-slim`, and CI now builds and
+  smoke-tests it on every pull request. The image is not published.
+- The lockfile moves to anthropic 2.14, fastmcp 4.2, pydantic 2.14, PyYAML
+  6.0.4 and watchdog 7.1, and on the development side to ruff 0.17.6 and a
+  newer types-PyYAML, along with routine minor updates. The minimum versions
+  declared in `pyproject.toml` are unchanged apart from fastmcp.
+- `Provider.run` takes a new `env_replace` keyword (see the `respawn` entry). A
+  provider written outside Spero must accept it.
+- Every action in the release workflow, including the PyPI publish action, is
+  pinned to a commit.
 
 ## [0.5.0] - 2026-10-20
 
@@ -189,7 +224,8 @@ A security-hardening and observability release from a full code audit.
 - **CLI** — `status`, `run`, `watch`, `heal`, `ask`, `diagnose`, `forecast`, `serve`.
 - **Control plane** — FastAPI app with `/health` and `/targets`.
 
-[Unreleased]: https://github.com/altikva/spero/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/altikva/spero/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/altikva/spero/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/altikva/spero/releases/tag/v0.5.0
 [0.4.0]: https://github.com/altikva/spero/releases/tag/v0.4.0
 [0.3.0]: https://github.com/altikva/spero/releases/tag/v0.3.0
