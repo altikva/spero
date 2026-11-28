@@ -16,7 +16,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.6.0] - 2026-11-23
+## [0.6.0] - 2026-11-28
 
 ### Added
 
@@ -55,9 +55,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The `mcp` extra now accepts fastmcp 4 (`fastmcp>=3.2,<5`).
 - The Docker image is built on `python:3.15-slim`, and CI now builds and
   smoke-tests it on every pull request. The image is not published.
-- The lockfile moves to anthropic 2.x, fastmcp 4.x and watchdog 7, along with
-  routine minor updates. The minimum versions declared in `pyproject.toml` are
-  unchanged apart from fastmcp.
+- The lockfile moves to anthropic 2.14, fastmcp 4.2, pydantic 2.14, PyYAML
+  6.0.4 and watchdog 7.1, and on the development side to ruff 0.17.6 and a
+  newer types-PyYAML, along with routine minor updates. The minimum versions
+  declared in `pyproject.toml` are unchanged apart from fastmcp.
+- `Provider.run` takes a new `env_replace` keyword (see the `respawn` entry). A
+  provider written outside Spero must accept it.
 - Every action in the release workflow, including the PyPI publish action, is
   pinned to a commit.
 
