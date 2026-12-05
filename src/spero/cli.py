@@ -297,6 +297,7 @@ def _log_outcome(outcome: TargetOutcome) -> None:
         ActionStatus.failed,
         ActionStatus.awaiting_approval,
         ActionStatus.tripped,
+        ActionStatus.withheld,
     }
     if outcome.healthy and not (action and action.status in noteworthy):
         return
@@ -374,7 +375,9 @@ def diagnose(target: str = typer.Argument(..., help="Target to diagnose.")) -> N
     if not events:
         console.print(f"[dim]no recorded events for {target}[/]")
         return
-    detail = _redact(next((e.detail for e in events if e.kind == "probe_fail"), events[0].detail))
+    detail = _redact(
+        next((e.detail for e in events if e.kind in ("probe_fail", "conflict")), events[0].detail)
+    )
     recent = [_format_event(e) for e in reversed(events[:20])]  # oldest-last
     console.print(asyncio.run(diagnose_failure(target, detail, recent, _llm())))
 
