@@ -55,6 +55,7 @@ class ActionStatus(StrEnum):
     applied = "applied"  # executed successfully
     failed = "failed"  # executed but the action reported failure
     tripped = "tripped"  # crash-loop breaker tripped, a human must reset the target
+    withheld = "withheld"  # the probe reported a failure no remediation may act on
 
 
 @dataclass(slots=True)
@@ -108,6 +109,9 @@ class Engine:
         self.clock = clock
         self._failures: dict[str, int] = {}
         self._open_alerts: set[str] = set()
+        # Targets whose last failure was not remediable (a port held by another
+        # process). Entering that state alerts even over an alert already open.
+        self._conflicts: set[str] = set()
         # Targets dropped by a reload. A probe already in flight when its target was
         # removed must not write state back for it.
         self._retired: set[str] = set()
@@ -144,6 +148,7 @@ class Engine:
             )
             for name in change.removed:
                 self._failures.pop(name, None)
+                self._conflicts.discard(name)
                 if name in self._open_alerts:
                     self._open_alerts.discard(name)
                     try:
@@ -196,12 +201,17 @@ class Engine:
 
         if result.healthy:
             self._failures[target.name] = 0
+            self._conflicts.discard(target.name)
             if target.name in self._open_alerts:
                 self._open_alerts.discard(target.name)
                 self._record(node, target.name, "info", f"recovered: {result.detail}")
                 await self.alerter.resolve(target.name, result.detail)
             return TargetOutcome(target.name, True, result.detail, 0)
 
+        if not result.remediable:
+            return await self._withhold(node, target, result.detail)
+
+        self._conflicts.discard(target.name)
         n = self._failures.get(target.name, 0) + 1
         self._failures[target.name] = n
         self._record(node, target.name, "probe_fail", f"[{n}] {result.detail}")
@@ -211,6 +221,27 @@ class Engine:
 
         action = await self._select_and_act(node, target, provider, n)
         return TargetOutcome(target.name, False, result.detail, n, action)
+
+    async def _withhold(self, node: str, target: TargetPolicy, detail: str) -> TargetOutcome:
+        """A failure no remediation may act on: alert, record, run nothing.
+
+        The failure counter goes back to zero, so if the state later turns into
+        an ordinary failure the escalation ladder starts from its first step.
+        """
+        self._failures[target.name] = 0
+        self._record(node, target.name, "conflict", detail)
+        if target.name not in self._open_alerts or target.name not in self._conflicts:
+            self._open_alerts.add(target.name)
+            await self.alerter.fire(target.name, detail)
+        self._conflicts.add(target.name)
+        action = None
+        if target.remediations:
+            action = ActionOutcome(
+                target.remediations[0].type,
+                ActionStatus.withheld,
+                "no remediation acts on this state; a human has to look",
+            )
+        return TargetOutcome(target.name, False, detail, 0, action)
 
     async def _select_and_act(
         self, node: str, target: TargetPolicy, provider: Provider, n: int

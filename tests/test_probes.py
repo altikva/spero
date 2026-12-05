@@ -21,6 +21,8 @@ from spero.probes.host import (
     PortProbe,
     ProcessProbe,
     SystemdProbe,
+    _holders_lsof,
+    _holders_ss,
     _listening_on_netstat,
 )
 from spero.providers.command import NOT_FOUND_RC, CommandResult
@@ -154,6 +156,129 @@ async def test_port_probe_tool_error_is_not_nothing_listening() -> None:
     r = await PortProbe(port=8080).check(ScriptedProvider(fixed(1, "", "permission denied")))
     assert not r.healthy
     assert "could not query listening sockets with ss" in r.detail
+
+
+# Captured `ss -ltnpH` (Linux, as root): the process column names every holder.
+SS_P_OUTPUT = (
+    "LISTEN 0      511          0.0.0.0:8080      0.0.0.0:*    "
+    'users:(("nginx",pid=812,fd=6),("nginx",pid=813,fd=6))\n'
+    "LISTEN 0      4096       127.0.0.1:6379      0.0.0.0:*    "
+    'users:(("redis-server",pid=640,fd=7))\n'
+    "LISTEN 0      128             [::]:22           [::]:*    "
+    'users:(("sshd",pid=501,fd=4))\n'
+)
+# The same as a user without privileges: other users' holders are left out.
+SS_P_UNPRIVILEGED = (
+    "LISTEN 0      511          0.0.0.0:8080      0.0.0.0:*\n"
+    "LISTEN 0      4096       127.0.0.1:6379      0.0.0.0:*\n"
+)
+# Captured `lsof -nP -iTCP:8080 -sTCP:LISTEN -Fpcn` (macOS).
+LSOF_8080 = "p4211\ncnode\nf23\nn*:8080\np4300\ncpython3.1\nf5\nn127.0.0.1:8080\n"
+
+
+def test_ss_holder_parsing() -> None:
+    assert [(h.pid, h.command) for h in _holders_ss(SS_P_OUTPUT, 8080, None)] == [
+        (812, "nginx"),
+        (813, "nginx"),
+    ]
+    assert [h.pid for h in _holders_ss(SS_P_OUTPUT, 6379, "127.0.0.1")] == [640]
+    assert _holders_ss(SS_P_OUTPUT, 6379, "10.0.0.5") == []
+    assert _holders_ss(SS_P_OUTPUT, 9999, None) == []
+    assert _holders_ss(SS_P_UNPRIVILEGED, 8080, None) == []
+
+
+def test_lsof_holder_parsing() -> None:
+    assert [(h.pid, h.command) for h in _holders_lsof(LSOF_8080, 8080, None)] == [
+        (4211, "node"),
+        (4300, "python3.1"),
+    ]
+    assert [h.pid for h in _holders_lsof(LSOF_8080, 8080, "10.0.0.1")] == [4211]
+    assert _holders_lsof(LSOF_8080, 9090, None) == []
+    assert _holders_lsof("", 8080, None) == []
+
+
+def _host(
+    *, ss: bool = True, holders: str = SS_P_OUTPUT, ps: str | None = None, lsof: str = ""
+) -> ScriptedProvider:
+    """A target where `ss` (or netstat and lsof) and `ps` answer from captured output."""
+
+    def handler(command: str | Sequence[str]) -> CommandResult:
+        argv = list(command)
+        if argv[0] == "ss":
+            if not ss:
+                return CommandResult(NOT_FOUND_RC, "", "ss: not found", "ss")
+            return CommandResult(0, holders if "-ltnpH" in argv else SS_OUTPUT, "", "ss")
+        if argv[0] == "netstat":
+            return CommandResult(0, NETSTAT_DARWIN, "", "netstat")
+        if argv[0] == "lsof":
+            return CommandResult(0 if lsof else 1, lsof, "", "lsof")
+        if argv[0] == "ps":
+            if ps is None:
+                return CommandResult(NOT_FOUND_RC, "", "ps: not found", "ps")
+            return CommandResult(0, ps, "", "ps")
+        raise AssertionError(f"unexpected command {argv}")
+
+    return ScriptedProvider(handler)
+
+
+async def test_port_probe_three_states_by_pattern() -> None:
+    ps = "  812 nginx: master process /usr/sbin/nginx\n  813 nginx: worker process\n"
+    free = await PortProbe(port=9999, expect="nginx").check(_host(ps=ps))
+    assert (free.healthy, free.state, free.remediable) == (False, "free", True)
+
+    mine = await PortProbe(port=8080, expect="nginx: master").check(_host(ps=ps))
+    assert (mine.healthy, mine.state) == (True, "held_expected")
+    assert "held by the expected process (pid 812" in mine.detail
+
+    other = await PortProbe(port=8080, expect="gunicorn").check(_host(ps=ps))
+    assert (other.healthy, other.state, other.remediable) == (False, "held_other", False)
+    assert other.detail.startswith("port 8080 held by another process (pid 812, ")
+    assert "/usr/sbin/nginx" in other.detail
+    assert "expected a process matching 'gunicorn'" in other.detail
+
+
+async def test_port_probe_expect_pid() -> None:
+    assert (await PortProbe(port=22, expect=501).check(_host())).state == "held_expected"
+    r = await PortProbe(port=22, expect=502).check(_host())
+    assert r.state == "held_other"
+    assert "(pid 501, 'sshd'), expected pid 502" in r.detail
+
+
+async def test_port_probe_without_ps_matches_the_short_name() -> None:
+    provider = _host(ps=None)
+    assert (await PortProbe(port=8080, expect="^nginx$").check(provider)).healthy
+    assert ["ps", "-o", "pid=,args=", "-p", "812,813"] in provider.commands
+
+
+async def test_port_probe_holder_spero_cannot_see_is_not_expected() -> None:
+    r = await PortProbe(port=8080, expect="nginx").check(_host(holders=SS_P_UNPRIVILEGED))
+    assert (r.healthy, r.state, r.remediable) == (False, "held_other", False)
+    assert "cannot identify (no owner visible to ss" in r.detail
+
+
+async def test_port_probe_holder_via_lsof_where_ss_is_missing() -> None:
+    provider = _host(ss=False, lsof=LSOF_8080, ps="4211 node /srv/app/server.js\n")
+    probe = PortProbe(port=8080, expect="server\\.js")
+    assert (await probe.check(provider)).state == "held_expected"
+    await probe.check(provider)
+    tools = [c[0] for c in provider.commands]
+    # ss is tried once for each query, then the tools that answered are remembered.
+    assert tools == ["ss", "netstat", "ss", "lsof", "ps", "netstat", "lsof", "ps"]
+
+
+async def test_port_probe_without_expect_asks_nothing_more() -> None:
+    provider = _host()
+    r = await PortProbe(port=8080).check(provider)
+    assert (r.healthy, r.state) == (True, "listening")
+    assert provider.commands == [["ss", "-ltnH"]]
+
+
+@pytest.mark.parametrize("expect", [True, 0, -3, 1.5, "(unclosed", ["nginx"]])
+def test_port_probe_rejects_a_bad_expect(expect: object) -> None:
+    from spero.core.models import ProbeSpec
+
+    with pytest.raises(ValueError, match="bad params for probe 'port'"):
+        build_probe(ProbeSpec(type="port", params={"port": 8080, "expect": expect}))
 
 
 async def test_disk_probe_under_and_over_threshold() -> None:
