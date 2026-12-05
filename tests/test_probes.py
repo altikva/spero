@@ -177,7 +177,7 @@ LSOF_8080 = "p4211\ncnode\nf23\nn*:8080\np4300\ncpython3.1\nf5\nn127.0.0.1:8080\
 
 
 def test_ss_holder_parsing() -> None:
-    assert [(h.pid, h.command) for h in _holders_ss(SS_P_OUTPUT, 8080, None)] == [
+    assert [(h.pid, h.name) for h in _holders_ss(SS_P_OUTPUT, 8080, None)] == [
         (812, "nginx"),
         (813, "nginx"),
     ]
@@ -188,7 +188,7 @@ def test_ss_holder_parsing() -> None:
 
 
 def test_lsof_holder_parsing() -> None:
-    assert [(h.pid, h.command) for h in _holders_lsof(LSOF_8080, 8080, None)] == [
+    assert [(h.pid, h.name) for h in _holders_lsof(LSOF_8080, 8080, None)] == [
         (4211, "node"),
         (4300, "python3.1"),
     ]
@@ -198,7 +198,12 @@ def test_lsof_holder_parsing() -> None:
 
 
 def _host(
-    *, ss: bool = True, holders: str = SS_P_OUTPUT, ps: str | None = None, lsof: str = ""
+    *,
+    ss: bool = True,
+    holders: str = SS_P_OUTPUT,
+    listening: str = SS_OUTPUT,
+    ps: str | None = None,
+    lsof: str = "",
 ) -> ScriptedProvider:
     """A target where `ss` (or netstat and lsof) and `ps` answer from captured output."""
 
@@ -207,7 +212,7 @@ def _host(
         if argv[0] == "ss":
             if not ss:
                 return CommandResult(NOT_FOUND_RC, "", "ss: not found", "ss")
-            return CommandResult(0, holders if "-ltnpH" in argv else SS_OUTPUT, "", "ss")
+            return CommandResult(0, holders if "-ltnpH" in argv else listening, "", "ss")
         if argv[0] == "netstat":
             return CommandResult(0, NETSTAT_DARWIN, "", "netstat")
         if argv[0] == "lsof":
@@ -233,8 +238,25 @@ async def test_port_probe_three_states_by_pattern() -> None:
     other = await PortProbe(port=8080, expect="gunicorn").check(_host(ps=ps))
     assert (other.healthy, other.state, other.remediable) == (False, "held_other", False)
     assert other.detail.startswith("port 8080 held by another process (pid 812, ")
-    assert "/usr/sbin/nginx" in other.detail
+    assert "/usr/sbin" not in other.detail  # the command line is matched, never shown
     assert "expected a process matching 'gunicorn'" in other.detail
+
+
+@pytest.mark.parametrize("expect", ["redis-server", "gunicorn"])
+async def test_port_probe_never_shows_the_command_line(expect: str) -> None:
+    ps = "640 /usr/bin/redis-server --token=s3cr3t --requirepass hunter2\n"
+    r = await PortProbe(port=6379, expect=expect).check(_host(listening=SS_P_OUTPUT, ps=ps))
+    assert r.state == ("held_expected" if expect == "redis-server" else "held_other")
+    assert "pid 640, 'redis-server'" in r.detail
+    assert "s3cr3t" not in r.detail
+    assert "hunter2" not in r.detail
+
+
+async def test_port_probe_matches_the_command_line_not_only_the_name() -> None:
+    ps = "640 /usr/bin/redis-server --port 6379 --token=s3cr3t\n"
+    r = await PortProbe(port=6379, expect="--port 6379").check(_host(listening=SS_P_OUTPUT, ps=ps))
+    assert r.state == "held_expected"
+    assert "s3cr3t" not in r.detail
 
 
 async def test_port_probe_expect_pid() -> None:

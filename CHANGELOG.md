@@ -36,7 +36,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`port` probe `expect`**: an optional check of who holds the port, as a
   pattern searched in the holder's command line or as a PID. The holder comes
   from `ss -ltnpH`, or `lsof` where `ss` is missing, and its command line from
-  `ps`. The probe then tells three states apart: `free` (handled as before),
+  `ps`. Results name the holder by PID and short name only: the command line
+  may carry another user's secrets, so it serves the match and is never shown,
+  stored or alerted. The probe then tells three states apart: `free` (handled as before),
   `held_expected` (healthy) and `held_other`. A port held by another process
   (or by one Spero cannot see) raises an alert and a `conflict` event, and no
   remediation runs on it: the action shows as `withheld`. `ProbeResult` gains

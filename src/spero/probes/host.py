@@ -74,7 +74,9 @@ class PortProbe(Probe):
     ``expect`` also checks who holds the port: a regular expression searched in
     the holder's command line (like ``pgrep -f``), or the PID of the process that
     should hold it. The holder comes from ``ss -ltnpH`` or, where ``ss`` is
-    missing, ``lsof``, and its command line from ``ps``. Three states follow:
+    missing, ``lsof``, and its command line from ``ps``. Results name the
+    holder by PID and short name only: the command line may carry secrets, so
+    it is used for the match and nowhere else. Three states follow:
     ``free`` (nothing listening, remediable as usual), ``held_expected``
     (healthy) and ``held_other``. The last one is not remediable: restarting the
     expected process cannot bind the port, and killing whatever holds it is not
@@ -185,7 +187,7 @@ class PortProbe(Probe):
         if self._expect_pid is not None:
             return holder.pid == self._expect_pid
         assert self._expect_re is not None
-        return bool(self._expect_re.search(holder.command))
+        return bool(self._expect_re.search(holder.cmdline or holder.name))
 
     def _expect_text(self) -> str:
         if self._expect_pid is not None:
@@ -268,10 +270,18 @@ _SOCKET_TOOLS: tuple[_SocketTool, ...] = (
 
 @dataclass(frozen=True, slots=True)
 class _Holder:
-    """A process holding a listening socket: its PID and its command (line)."""
+    """A process holding a listening socket.
+
+    ``name`` is the short name from ``ss`` or ``lsof`` (the kernel's ``comm``) and
+    is the only one shown in results. ``cmdline`` is the full command line from
+    ``ps``, empty when unknown. It can carry another user's secrets
+    (``--password=...``, a URL with credentials), so it only feeds the ``expect``
+    match and never reaches a detail, an event or an alert.
+    """
 
     pid: int
-    command: str
+    name: str
+    cmdline: str = ""
 
 
 _SS_USER = re.compile(r'\("((?:[^"\\]|\\.)*)",pid=(\d+)')
@@ -344,11 +354,12 @@ _OWNER_TOOLS: tuple[_OwnerTool, ...] = (
 
 
 async def _with_command_lines(provider: Provider, holders: list[_Holder]) -> list[_Holder]:
-    """Swap each holder's short name for its full command line, from ``ps``.
+    """Add each holder's full command line, from ``ps``, for the ``expect`` match.
 
     ``ss`` and ``lsof`` give the kernel's short name (15 characters on Linux), so
-    a pattern written against the command line would miss. When ``ps`` is not
-    there or fails, the short names stay.
+    a pattern written against the command line would miss. The command line is
+    kept apart from the name and is never put in a result: it may hold secrets.
+    When ``ps`` is not there or fails, the match falls back to the short name.
     """
     pids = ",".join(str(h.pid) for h in holders)
     r = await provider.run(["ps", "-o", "pid=,args=", "-p", pids], timeout=15)
@@ -359,11 +370,11 @@ async def _with_command_lines(provider: Provider, holders: list[_Holder]) -> lis
         pid, _, cmdline = line.strip().partition(" ")
         if pid.isdigit() and cmdline.strip():
             args[int(pid)] = cmdline.strip()
-    return [_Holder(h.pid, args.get(h.pid, h.command)) for h in holders]
+    return [_Holder(h.pid, h.name, args.get(h.pid, "")) for h in holders]
 
 
 def _describe(holders: list[_Holder]) -> str:
-    return ", ".join(f"pid {h.pid}, {h.command!r}" for h in holders)
+    return ", ".join(f"pid {h.pid}, {h.name!r}" for h in holders)
 
 
 def _parse_df_use_pct(df_output: str) -> int | None:

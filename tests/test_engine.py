@@ -242,7 +242,7 @@ def _port_holder(holder: str | None) -> ScriptedProvider:
                 0, f'LISTEN 0 511 0.0.0.0:8080 0.0.0.0:* users:(("{holder}",pid=77,fd=6))\n', ""
             )
         if argv[0] == "ps":
-            return CommandResult(0, f"77 /usr/bin/{holder} --port 8080\n", "")
+            return CommandResult(0, f"77 /usr/bin/{holder} --port 8080 --token=s3cr3t\n", "")
         return CommandResult(0, "", "")  # a remediation
 
     return ScriptedProvider(handler)
@@ -260,8 +260,9 @@ async def test_port_held_by_another_process_is_never_remediated() -> None:
     assert all(c[0] in ("ss", "ps") for c in provider.commands)  # nothing started
     conflicts = [e for e in engine.events if e.kind == "conflict"]
     assert len(conflicts) == 2
-    assert "held by another process (pid 77, '/usr/bin/python3 --port 8080')" in conflicts[0].detail
+    assert "held by another process (pid 77, 'python3')" in conflicts[0].detail
     assert not [e for e in engine.events if e.kind in ("probe_fail", "remediation")]
+    assert not [e for e in engine.events if "s3cr3t" in e.detail]
     assert alerter.fired == ["web"]  # one alert, not one per cycle
 
 
