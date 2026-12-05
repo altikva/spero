@@ -136,6 +136,28 @@ def create_app(settings: Settings | None = None, supervisor: Supervisor | None =
             raise HTTPException(503, "not supervising; run `spero serve`")
         return PlainTextResponse(supervisor.metrics())
 
+    @app.post("/targets/{name}/stop", dependencies=[auth])
+    async def stop_target(name: str, reason: str = "") -> dict[str, object]:
+        """Stop supervising a target on request: no probe, remediation or alert."""
+        if supervisor is None:
+            raise HTTPException(503, "not supervising; run `spero serve`")
+        try:
+            changed = await supervisor.stop_target(name, reason)
+        except KeyError:
+            raise HTTPException(404, f"unknown target: {name}") from None
+        return {"target": name, "stopped": True, "changed": changed}
+
+    @app.post("/targets/{name}/start", dependencies=[auth])
+    async def start_target(name: str) -> dict[str, object]:
+        """Resume supervising a target stopped on request."""
+        if supervisor is None:
+            raise HTTPException(503, "not supervising; run `spero serve`")
+        try:
+            changed = await supervisor.start_target(name)
+        except KeyError:
+            raise HTTPException(404, f"unknown target: {name}") from None
+        return {"target": name, "stopped": False, "changed": changed}
+
     @app.get("/targets", dependencies=[auth])
     def targets() -> dict[str, object]:
         try:
