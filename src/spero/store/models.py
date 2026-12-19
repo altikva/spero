@@ -61,3 +61,13 @@ class BreakerRow(Base):
     restarts: Mapped[str] = mapped_column(Text, default="[]")  # JSON list of epoch seconds
     tripped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     detail: Mapped[str] = mapped_column(Text, default="")
+
+
+class StopRow(Base):
+    """A target an operator stopped on purpose (see ``spero.core.stop``)."""
+
+    __tablename__ = "target_stop"
+
+    target: Mapped[str] = mapped_column(String(255), primary_key=True)
+    stopped_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    reason: Mapped[str] = mapped_column(Text, default="")

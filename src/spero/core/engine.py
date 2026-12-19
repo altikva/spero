@@ -18,6 +18,8 @@ only as far as its ``autonomy`` allows:
 * ``auto``    -> act unattended.
 
 ``policy.frozen`` is the global action freeze; nothing is applied while it is set.
+A target stopped on request (``spero stop``, see ``spero.core.stop``) is not probed,
+remediated or alerted on until it is started again.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ from enum import StrEnum
 from spero.alerting.base import Alerter, NullAlerter
 from spero.core.breaker import BreakerState, BreakerStore, MemoryBreakerStore
 from spero.core.models import Autonomy, Policy, RemediationSpec, TargetPolicy
+from spero.core.stop import MemoryStopStore, StopState, StopStore
 from spero.probes import build_probe
 from spero.providers.base import Provider
 from spero.providers.host import make_provider
@@ -72,6 +75,8 @@ class TargetOutcome:
     detail: str
     failures: int = 0
     action: ActionOutcome | None = None
+    # Stopped on request: not probed, so ``healthy`` only means "not failing".
+    stopped: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -96,6 +101,7 @@ class Engine:
         approver_name: str = "approver",
         alerter: Alerter | None = None,
         breaker_store: BreakerStore | None = None,
+        stop_store: StopStore | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.policy = policy
@@ -106,12 +112,16 @@ class Engine:
         self.approver_name = approver_name
         self.alerter = alerter or NullAlerter()
         self.breaker_store: BreakerStore = breaker_store or MemoryBreakerStore()
+        self.stop_store: StopStore = stop_store or MemoryStopStore()
         self.clock = clock
         self._failures: dict[str, int] = {}
         self._open_alerts: set[str] = set()
         # Targets whose last failure was not remediable (a port held by another
         # process). Entering that state alerts even over an alert already open.
         self._conflicts: set[str] = set()
+        # Targets this engine has seen stopped, so the stop and the resume are each
+        # recorded once even when another process (`spero stop`) flips the store.
+        self._stopped: set[str] = set()
         # Targets dropped by a reload. A probe already in flight when its target was
         # removed must not write state back for it.
         self._retired: set[str] = set()
@@ -128,6 +138,58 @@ class Engine:
 
     def _record(self, node: str, target: str, kind: str, detail: str) -> None:
         self._events.append(Event(node=node, target=target, kind=kind, detail=detail))
+
+    async def stop_target(self, name: str, reason: str = "") -> bool:
+        """Stop supervising ``name`` on request. Returns False if already stopped.
+
+        Takes effect at once: the failure counter is cleared and an open alert is
+        resolved, so the stop itself never pages anyone.
+        """
+        state = StopState(stopped_at=self.clock(), reason=reason)
+        changed = await asyncio.to_thread(self.stop_store.stop, name, state)
+        await self._enter_stop(name, state)
+        return changed
+
+    async def start_target(self, name: str) -> bool:
+        """Resume supervising ``name``. Returns False if it was not stopped."""
+        changed = await asyncio.to_thread(self.stop_store.start, name)
+        self._leave_stop(name)
+        return changed
+
+    def _node(self, name: str) -> str:
+        target = next((t for t in self.policy.targets if t.name == name), None)
+        return target.provider if target is not None else "spero"
+
+    async def _enter_stop(self, name: str, state: StopState) -> None:
+        if name in self._stopped:
+            return
+        self._stopped.add(name)
+        self._failures.pop(name, None)
+        self._conflicts.discard(name)
+        why = f": {state.reason}" if state.reason else ""
+        self._record(self._node(name), name, "stop", f"stopped on request{why}")
+        if name in self._open_alerts:
+            self._open_alerts.discard(name)
+            try:
+                await self.alerter.resolve(name, "stopped on request")
+            except Exception as exc:  # a failing alert channel must not block a stop
+                self._record(self._node(name), name, "error", f"resolve failed: {exc}")
+
+    def _leave_stop(self, name: str) -> None:
+        if name in self._stopped:
+            self._stopped.discard(name)
+            self._failures.pop(name, None)
+            self._record(self._node(name), name, "stop", "started: supervision resumed")
+
+    async def _stopped_outcome(self, target: TargetPolicy) -> TargetOutcome | None:
+        """The outcome of a target stopped on request, or None if it is supervised."""
+        state = await asyncio.to_thread(self.stop_store.get, target.name)
+        if state is None:
+            self._leave_stop(target.name)
+            return None
+        await self._enter_stop(target.name, state)
+        detail = f"stopped on request: {state.reason}" if state.reason else "stopped on request"
+        return TargetOutcome(target.name, True, detail, 0, stopped=True)
 
     async def apply_policy(self, policy: Policy) -> PolicyChange:
         """Swap in a reloaded policy without losing the state of unchanged targets.
@@ -157,6 +219,7 @@ class Engine:
                         self._record(old[name].provider, name, "error", f"resolve failed: {exc}")
             for name in change.changed:
                 self._failures.pop(name, None)
+            self._stopped -= set(change.removed)
             self._retired = (self._retired | set(change.removed)) - set(new)
             self.policy = policy
             self._record("spero", "policy", "info", f"policy reloaded: {change.summary()}")
@@ -192,6 +255,9 @@ class Engine:
             return TargetOutcome(target.name, False, f"error: {exc}", failures)
 
     async def _supervise_inner(self, target: TargetPolicy) -> TargetOutcome:
+        stopped = await self._stopped_outcome(target)
+        if stopped is not None:
+            return stopped
         provider = self.provider_factory(target.provider)
         probe = build_probe(target.probe)
         node = target.provider
@@ -207,6 +273,11 @@ class Engine:
                 self._record(node, target.name, "info", f"recovered: {result.detail}")
                 await self.alerter.resolve(target.name, result.detail)
             return TargetOutcome(target.name, True, result.detail, 0)
+
+        # Stopped while the probe ran: the failure is the requested stop, not a crash.
+        stopped = await self._stopped_outcome(target)
+        if stopped is not None:
+            return stopped
 
         if not result.remediable:
             return await self._withhold(node, target, result.detail)

@@ -27,6 +27,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and a `tripped` status. The state lives in the store (`breaker_state` table),
   so it survives a restart of `spero watch`. `spero reset <target>` clears it,
   and `spero status` shows a Breaker column.
+- **Requested stop per target**: `spero stop <target> [--reason ...]` and
+  `spero start <target>`, plus `POST /targets/{name}/stop` and
+  `POST /targets/{name}/start` on `spero serve`. A stopped target is not
+  probed, remediated or alerted on, so stopping a process on purpose is no
+  longer taken for a crash; stopping it resolves an open alert. The stop lives
+  in the store (`target_stop` table) and survives a restart of the daemon.
+  `spero status` shows a Supervision column, `/status` a `stopped` field, and
+  `/metrics` a `spero_target_stopped` gauge.
 - **`respawn` environment**: optional `env` (variables for the started
   process) and `env_replace` (start from exactly those variables instead of
   merging them). Only the `local` provider supports it; a policy that sets it on

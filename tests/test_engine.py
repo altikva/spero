@@ -301,3 +301,24 @@ async def test_port_states_are_distinct_in_events() -> None:
     # The free port alerted, and the port taken by another process alerted again.
     assert alerter.fired == ["web", "web"]
     assert alerter.resolved == ["web"]
+
+
+async def test_stopped_target_whose_port_is_held_records_no_conflict() -> None:
+    from spero.core.stop import MemoryStopStore, StopState
+
+    store = MemoryStopStore()
+    alerter = SpyAlerter()
+    inner = _port_holder("python3")
+
+    def handler(command: object) -> CommandResult:
+        # The operator stops the target while the probe is in flight.
+        store.stop("web", StopState(stopped_at=1.0))
+        return inner._handler(command)  # type: ignore[arg-type]
+
+    provider = ScriptedProvider(handler)
+    engine = _engine(_port_policy(), provider, alerter=alerter, stop_store=store)
+    for _ in range(2):  # in flight once, then stopped before any probe
+        (o,) = await engine.run_cycle()
+        assert o.stopped and o.healthy and o.action is None
+    assert not [e for e in engine.events if e.kind in ("conflict", "probe_fail", "remediation")]
+    assert alerter.fired == []
