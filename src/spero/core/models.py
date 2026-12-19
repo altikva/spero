@@ -65,7 +65,10 @@ class BackoffSpec(BaseModel):
         """Wait required once ``restarts`` restarts sit inside the window."""
         if restarts < 1:
             return 0.0
-        return min(self.initial_s * self.factor ** (restarts - 1), self.max_s)
+        try:
+            return min(self.initial_s * self.factor ** (restarts - 1), self.max_s)
+        except OverflowError:  # the power outgrew a float, so the cap applies
+            return self.max_s
 
 
 class BreakerSpec(BaseModel):

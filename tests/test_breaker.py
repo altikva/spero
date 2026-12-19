@@ -21,6 +21,7 @@ from _fakes import ScriptedProvider, systemd_handler
 from spero.alerting.base import Alerter
 from spero.core.breaker import BreakerStore, MemoryBreakerStore
 from spero.core.engine import Engine
+from spero.core.models import BackoffSpec
 from spero.core.policy import load_policy_str
 from spero.store import init_db, make_engine
 from spero.store.breaker import SQLBreakerStore
@@ -234,3 +235,9 @@ async def test_backoff_ends_when_the_window_empties() -> None:
 def test_bad_backoff_rejected_at_load(backoff: str) -> None:
     with pytest.raises(ValidationError):
         load_policy_str(POLICY.replace("window_s: 60}", f"window_s: 60, backoff: {backoff}}}"))
+
+
+def test_delay_with_a_huge_restart_count_is_capped_not_an_overflow() -> None:
+    backoff = BackoffSpec(initial_s=1, factor=10, max_s=60)
+    assert backoff.delay_after(400) == 60
+    assert backoff.delay_after(10**6) == 60
