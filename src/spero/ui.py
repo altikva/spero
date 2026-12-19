@@ -38,6 +38,7 @@ STATUS_STYLE = {
     ActionStatus.awaiting_approval: "magenta",
     ActionStatus.waiting: "dim",
     ActionStatus.tripped: "bold red",
+    ActionStatus.backoff: "yellow",
 }
 
 # Target-grid column headers, in order.

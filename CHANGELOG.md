@@ -27,6 +27,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and a `tripped` status. The state lives in the store (`breaker_state` table),
   so it survives a restart of `spero watch`. `spero reset <target>` clears it,
   and `spero status` shows a Breaker column.
+- **Breaker backoff**: an optional `breaker.backoff: {initial_s, factor, max_s}`
+  spaces the restarts inside the window (`initial_s`, then times `factor`, up to
+  `max_s`). A target waiting on it reports a `backoff` status with the time left.
+  The delay is derived from the restarts kept in the breaker store, so it
+  survives a daemon restart and ends when the window empties or on `spero reset`.
+  Without `backoff`, nothing changes.
 - **Requested stop per target**: `spero stop <target> [--reason ...]` and
   `spero start <target>`, plus `POST /targets/{name}/stop` and
   `POST /targets/{name}/start` on `spero serve`. A stopped target is not

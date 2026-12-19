@@ -58,6 +58,7 @@ class ActionStatus(StrEnum):
     applied = "applied"  # executed successfully
     failed = "failed"  # executed but the action reported failure
     tripped = "tripped"  # crash-loop breaker tripped, a human must reset the target
+    backoff = "backoff"  # breaker backoff: too soon after the last restart
 
 
 @dataclass(slots=True)
@@ -314,6 +315,11 @@ class Engine:
                 self._record(node, target.name, "breaker", f"tripped: {breaker.detail}")
                 await self.alerter.fire(target.name, f"restart breaker tripped: {breaker.detail}")
                 return ActionOutcome(spec.type, ActionStatus.tripped, breaker.detail)
+            left = breaker.backoff_left(target.breaker, now)
+            if left > 0:
+                return ActionOutcome(
+                    spec.type, ActionStatus.backoff, f"{left:.0f}s left before the next restart"
+                )
 
         if self.policy.frozen:
             self._record(node, target.name, "remediation", f"frozen: skipped {spec.type}")

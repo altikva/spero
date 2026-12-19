@@ -13,6 +13,10 @@ A target with a ``breaker`` keeps the times of its successful remediations. When
 fails again, the breaker trips: no more remediation until a human resets it.
 The state goes through a :class:`BreakerStore`, so a tripped breaker survives a
 restart of the daemon when the store is persistent.
+
+With a ``backoff``, a restart inside the window also delays the next one: the wait
+grows with the number of restarts in the window, so a dying target is not restarted
+at every probe interval before the breaker trips.
 """
 
 from __future__ import annotations
@@ -40,6 +44,19 @@ class BreakerState:
     def should_trip(self, spec: BreakerSpec, now: float) -> bool:
         self.prune(spec, now)
         return len(self.restarts) >= spec.max_restarts
+
+    def backoff_left(self, spec: BreakerSpec, now: float) -> float:
+        """Seconds the target must still wait before its next remediation.
+
+        Derived from the restarts kept in the store, so it needs no state of its
+        own: it survives a daemon restart, and it is zero once the window empties
+        or the state is reset.
+        """
+        self.prune(spec, now)
+        if spec.backoff is None or not self.restarts:
+            return 0.0
+        wait = spec.backoff.delay_after(len(self.restarts))
+        return max(0.0, max(self.restarts) + wait - now)
 
 
 class BreakerStore(Protocol):

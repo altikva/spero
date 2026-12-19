@@ -46,6 +46,28 @@ class RemediationSpec(BaseModel):
     max_attempts: int = 2
 
 
+class BackoffSpec(BaseModel):
+    """Delay between restarts inside the breaker window: after the first restart
+    the next remediation waits ``initial_s``, then ``initial_s * factor``, and so
+    on, never more than ``max_s``."""
+
+    initial_s: float = Field(gt=0)
+    factor: float = Field(default=2.0, ge=1)
+    max_s: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _max_not_below_initial(self) -> BackoffSpec:
+        if self.max_s < self.initial_s:
+            raise ValueError("backoff.max_s must be at least backoff.initial_s")
+        return self
+
+    def delay_after(self, restarts: int) -> float:
+        """Wait required once ``restarts`` restarts sit inside the window."""
+        if restarts < 1:
+            return 0.0
+        return min(self.initial_s * self.factor ** (restarts - 1), self.max_s)
+
+
 class BreakerSpec(BaseModel):
     """Crash-loop breaker: after ``max_restarts`` successful remediations within
     ``window_s`` seconds, the next failure trips it and remediation stops until a
@@ -53,6 +75,7 @@ class BreakerSpec(BaseModel):
 
     max_restarts: int = Field(ge=1)
     window_s: int = Field(ge=1)
+    backoff: BackoffSpec | None = None
 
 
 class TargetPolicy(BaseModel):
