@@ -44,7 +44,7 @@ class Event(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     node: Mapped[str] = mapped_column(String(255), index=True)
     target: Mapped[str] = mapped_column(String(255), index=True)
-    # probe_fail | remediation | alert | info
+    # probe_fail | conflict | remediation | breaker | error | info
     kind: Mapped[str] = mapped_column(String(32), index=True)
     detail: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(
