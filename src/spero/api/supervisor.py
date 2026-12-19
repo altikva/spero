@@ -25,6 +25,7 @@ from spero.alerting.base import Alerter
 from spero.core.engine import Approver as ApproverType
 from spero.core.engine import Engine, TargetOutcome, deny_all
 from spero.core.models import Policy, TargetPolicy
+from spero.core.stop import StopStore
 from spero.core.watch import watch
 
 
@@ -39,6 +40,7 @@ class Supervisor:
         approver: ApproverType = deny_all,
         approver_name: str = "approver",
         alerter: Alerter | None = None,
+        stop_store: StopStore | None = None,
     ) -> None:
         self.policy = policy
         breaker_store = None
@@ -46,15 +48,19 @@ class Supervisor:
             from sqlalchemy import Engine as SAEngine
 
             from spero.store.breaker import SQLBreakerStore
+            from spero.store.stop import SQLStopStore
 
             if isinstance(store_engine, SAEngine):
                 breaker_store = SQLBreakerStore(store_engine)
+                if stop_store is None:
+                    stop_store = SQLStopStore(store_engine)
         self.engine = Engine(
             policy,
             approver=approver,
             approver_name=approver_name,
             alerter=alerter,
             breaker_store=breaker_store,
+            stop_store=stop_store,
         )
         self.store_engine = store_engine
         self.latest: dict[str, TargetOutcome] = {}
@@ -82,6 +88,32 @@ class Supervisor:
             await self._task
             self._task = None
 
+    async def stop_target(self, name: str, reason: str = "") -> bool:
+        """Stop supervising the named target on request. Raises KeyError if unknown.
+
+        Returns False if it was already stopped.
+        """
+        self._target(name)
+        changed = await self.engine.stop_target(name, reason)
+        await self._refresh(name)
+        return changed
+
+    async def start_target(self, name: str) -> bool:
+        """Resume supervising the named target. Raises KeyError if unknown.
+
+        Returns False if it was not stopped.
+        """
+        self._target(name)
+        changed = await self.engine.start_target(name)
+        self.latest.pop(name, None)  # not probed since the start
+        return changed
+
+    async def _refresh(self, name: str) -> None:
+        state = await asyncio.to_thread(self.engine.stop_store.get, name)
+        if state is not None:
+            detail = f"stopped on request: {state.reason}" if state.reason else "stopped on request"
+            self.latest[name] = TargetOutcome(name, True, detail, 0, stopped=True)
+
     def status(self) -> dict[str, object]:
         """Live status: the freeze flag and one entry per declared target."""
         return {
@@ -99,6 +131,7 @@ class Supervisor:
                 "provider": provider,
                 "probe": probe,
                 "healthy": None,
+                "stopped": False,
                 "failures": 0,
                 "detail": "",
                 "action": None,
@@ -108,6 +141,7 @@ class Supervisor:
             "provider": provider,
             "probe": probe,
             "healthy": o.healthy,
+            "stopped": o.stopped,
             "failures": o.failures,
             "detail": o.detail,
             "action": _action_dict(o),
@@ -154,6 +188,14 @@ class Supervisor:
             o = self.latest.get(t.name)
             if o is not None:
                 lines.append(f'spero_target_healthy{{target="{_esc(t.name)}"}} {int(o.healthy)}')
+        lines += [
+            "# HELP spero_target_stopped 1 if the target is stopped on request",
+            "# TYPE spero_target_stopped gauge",
+        ]
+        for t in self.policy.targets:
+            o = self.latest.get(t.name)
+            stopped = o is not None and o.stopped
+            lines.append(f'spero_target_stopped{{target="{_esc(t.name)}"}} {int(stopped)}')
         lines += [
             "# HELP spero_target_failures consecutive probe failures",
             "# TYPE spero_target_failures gauge",
