@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request cancels the run still in progress;
+# pushes to develop and main always run to completion.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Gating job: reproducible install from the committed uv.lock. --locked fails
   # the build if the lock is stale vs pyproject, so a green run proves the lock
