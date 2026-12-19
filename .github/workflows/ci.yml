@@ -45,6 +45,27 @@ jobs:
       - name: Test
         run: uv run --no-sync pytest
 
+  # Same checks on macOS, one Python version. Host probes and remediations
+  # shell out to platform tools, so a Linux-only run cannot tell whether they
+  # still work on a Mac. A test that needs a Linux-only tool must be skipped
+  # here with a reason naming that tool, never left to pass by accident.
+  test-macos:
+    runs-on: macos-latest
+    env:
+      PYTHON_VERSION: "3.13"
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.3.2
+        with:
+          enable-cache: true
+      - name: Install from lockfile
+        run: uv sync --locked --all-extras --python "$PYTHON_VERSION"
+      - name: Type check
+        run: uv run --no-sync mypy
+      - name: Test
+        run: uv run --no-sync pytest -rs
+
   # Non-gating early-warning job: ignore the lock and resolve the newest deps
   # allowed by the pyproject floors. Catches "an upstream release broke us"
   # across the matrix without blocking PRs on 2am transitive breakage.
