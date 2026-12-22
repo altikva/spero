@@ -16,10 +16,19 @@ from pathlib import Path
 import pytest
 
 from _fakes import ScriptedProvider, systemd_handler
+from spero.core.breaker import BreakerState
 from spero.core.engine import Engine
-from spero.core.models import Policy, ProbeSpec, TargetPolicy
+from spero.core.models import (
+    Autonomy,
+    BreakerSpec,
+    Policy,
+    ProbeSpec,
+    RemediationSpec,
+    TargetPolicy,
+)
 from spero.core.stop import StopState
 from spero.store import init_db, make_engine
+from spero.store.breaker import SQLBreakerStore
 from spero.store.stop import SQLStopStore
 
 pytest.importorskip("textual")
@@ -172,6 +181,46 @@ async def test_app_shows_a_stopped_target_and_does_not_probe_it(
         await pilot.pause()
         assert str(table.get_row("nginx")[3]) == "DOWN"
         assert provider.commands
+
+
+async def test_app_keeps_a_tripped_breaker_until_reset(
+    database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from textual.widgets import DataTable
+
+    from spero import tui
+
+    provider = ScriptedProvider(systemd_handler(active=False))
+    monkeypatch.setattr(tui, "Engine", partial(Engine, provider_factory=lambda _spec: provider))
+    db = make_engine(database_url)
+    init_db(db)
+    breakers = SQLBreakerStore(db)
+    breakers.save("nginx", BreakerState(tripped_at=1.0, detail="tripped earlier"))
+    policy = _policy()
+    policy.targets[0].breaker = BreakerSpec(max_restarts=3, window_s=60)
+    policy.targets[0].remediations = [
+        RemediationSpec(
+            type="restart",
+            params={"unit": "nginx.service"},
+            autonomy=Autonomy.auto,
+            max_attempts=1,
+        )
+    ]
+
+    app = tui.SperoTopApp(policy, interval=999, store=False)
+    async with app.run_test() as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        table = app.query_one("#targets", DataTable)
+        assert str(table.get_row("nginx")[5]) == "restart:tripped"
+        assert not any("restart" in c for c in provider.commands)
+
+        breakers.reset("nginx")  # `spero reset` while the dashboard runs
+        app.action_refresh()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert str(table.get_row("nginx")[5]) == "restart:applied"
+        assert sum("restart" in c for c in provider.commands) == 1
 
 
 async def test_remote_app_shows_a_stopped_target() -> None:

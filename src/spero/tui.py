@@ -33,6 +33,7 @@ from textual.worker import Worker
 from spero import __version__
 from spero.core.engine import ActionStatus, Engine
 from spero.core.models import Policy, RemediationSpec, TargetPolicy
+from spero.store.breaker import SQLBreakerStore
 from spero.store.stop import SQLStopStore
 from spero.ui import BANNER as _BANNER
 from spero.ui import COLUMNS as _COLUMNS
@@ -144,9 +145,13 @@ class SperoTopApp(App[None]):
         super().__init__()
         self.policy = policy
         self.interval = interval
-        db = _make_store_engine()  # requested stops are read from it even without --store
+        db = _make_store_engine()  # stops and breaker state live here, --store or not
         self.engine = Engine(
-            policy, approver=self._approve, approver_name="human", stop_store=SQLStopStore(db)
+            policy,
+            approver=self._approve,
+            approver_name="human",
+            stop_store=SQLStopStore(db),
+            breaker_store=SQLBreakerStore(db),
         )
         self.store_engine = db if store else None
         self.paused = False
