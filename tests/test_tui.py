@@ -20,7 +20,7 @@ from spero.core.breaker import BreakerState
 from spero.core.engine import Engine
 from spero.core.models import (
     Autonomy,
-    BreakerPolicy,
+    BreakerSpec,
     Policy,
     ProbeSpec,
     RemediationSpec,
@@ -197,7 +197,7 @@ async def test_app_keeps_a_tripped_breaker_until_reset(
     breakers = SQLBreakerStore(db)
     breakers.save("nginx", BreakerState(tripped_at=1.0, detail="tripped earlier"))
     policy = _policy()
-    policy.targets[0].breaker = BreakerPolicy(max_restarts=3, window_s=60)
+    policy.targets[0].breaker = BreakerSpec(max_restarts=3, window_s=60)
     policy.targets[0].remediations = [
         RemediationSpec(
             type="restart",
