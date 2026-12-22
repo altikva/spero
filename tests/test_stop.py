@@ -23,11 +23,13 @@ from _fakes import ScriptedProvider, systemd_handler
 from spero.alerting.base import Alerter
 from spero.api.app import create_app
 from spero.api.supervisor import Supervisor
+from spero.core.breaker import BreakerState
 from spero.core.engine import Engine
 from spero.core.policy import load_policy_str
 from spero.core.stop import MemoryStopStore, StopState, StopStore
 from spero.providers.command import CommandResult
 from spero.store import init_db, make_engine
+from spero.store.breaker import SQLBreakerStore
 from spero.store.stop import SQLStopStore
 
 POLICY = """
@@ -255,6 +257,53 @@ async def test_top_dashboard_reads_the_stop_store(
     assert "stopped on request" in stopped and "DOWN" not in stopped
     assert "DOWN" in started
     assert probes[0] == 0 and probes[1] > 0
+
+
+async def test_top_keeps_a_tripped_breaker_until_reset(
+    cli_env: tuple[str, SQLStopStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rich.console import Console
+
+    from spero import dashboard
+
+    _, store = cli_env
+    breakers = SQLBreakerStore(store.engine)
+    breakers.save("web", BreakerState(tripped_at=1.0, detail="tripped earlier"))
+    provider = ScriptedProvider(systemd_handler(active=False))
+    monkeypatch.setattr(
+        dashboard, "Engine", partial(Engine, provider_factory=lambda _spec: provider)
+    )
+    frames: list[str] = []
+    render = dashboard._render_top
+
+    def capture(*args: object) -> object:
+        group = render(*args)  # type: ignore[arg-type]
+        console = Console(width=200)
+        with console.capture() as cap:
+            console.print(group)
+        frames.append(cap.get())
+        return group
+
+    restarts: list[int] = []
+
+    async def next_refresh(events: list[asyncio.Event], timeout: float | None) -> None:
+        restarts.append(sum("restart" in c for c in provider.commands))
+        if len(restarts) == 1:
+            breakers.reset("web")  # `spero reset` while the dashboard runs
+        else:
+            events[0].set()  # the dashboard's stop event: leave the loop
+
+    monkeypatch.setattr(dashboard, "_render_top", capture)
+    monkeypatch.setattr(dashboard, "_wait_first", next_refresh)
+    breaker_policy = POLICY.replace(
+        "    remediations:", "    breaker: {max_restarts: 3, window_s: 60}\n    remediations:"
+    )
+    await dashboard.run_top(load_policy_str(breaker_policy), interval=999, store=False)
+
+    _, tripped, reset = frames  # the first frame is painted before any check
+    assert "restart:tripped" in tripped
+    assert "restart:applied" in reset
+    assert restarts == [0, 1]
 
 
 def test_top_remote_renders_a_stopped_target() -> None:

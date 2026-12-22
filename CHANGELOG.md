@@ -60,6 +60,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`spero top` shares the crash-loop breaker state**: both local dashboards use
+  the breaker store of the other commands, with or without `--store`. A tripped
+  breaker shows as `tripped` and nothing is remediated, `spero reset` applies at
+  the target's next check, and restarts made from `top` count after it exits.
 - **`spero top` honours a requested stop**: both local dashboards read the stop
   store, with or without `--store`, so a target stopped with `spero stop` shows
   as `stopped` and is not probed or remediated. A pending approval for it is

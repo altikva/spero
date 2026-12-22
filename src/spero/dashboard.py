@@ -35,6 +35,7 @@ from spero import __version__
 from spero.core.engine import ActionStatus, Engine, TargetOutcome
 from spero.core.models import Policy, RemediationSpec, TargetPolicy
 from spero.store import Event, init_db, make_engine
+from spero.store.breaker import SQLBreakerStore
 from spero.store.stop import SQLStopStore
 from spero.ui import STATUS_STYLE, event_style
 
@@ -213,13 +214,17 @@ async def run_top(policy_obj: object, *, interval: float, store: bool) -> None:
 
     assert isinstance(policy_obj, Policy)
     state = _TopState()
-    db = _store_engine()  # requested stops are read from it even without --store
+    db = _store_engine()  # stops and breaker state live here, --store or not
 
     async def _approve(target: TargetPolicy, spec: RemediationSpec) -> bool:
         return target.name in state.approved
 
     engine = Engine(
-        policy_obj, approver=_approve, approver_name="human", stop_store=SQLStopStore(db)
+        policy_obj,
+        approver=_approve,
+        approver_name="human",
+        stop_store=SQLStopStore(db),
+        breaker_store=SQLBreakerStore(db),
     )
 
     stop = asyncio.Event()
