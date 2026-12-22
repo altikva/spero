@@ -10,7 +10,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -210,6 +212,62 @@ def test_stop_and_start_commands(cli_env: tuple[str, SQLStopStore]) -> None:
     result = runner.invoke(app, ["start", "web", "--policy", policy])
     assert result.exit_code == 0, result.output
     assert store.get("web") is None
+
+
+async def test_top_dashboard_reads_the_stop_store(
+    cli_env: tuple[str, SQLStopStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rich.console import Console
+
+    from spero import dashboard
+
+    _, store = cli_env
+    store.stop("web", StopState(stopped_at=1.0))
+    provider = ScriptedProvider(systemd_handler(active=False))
+    monkeypatch.setattr(
+        dashboard, "Engine", partial(Engine, provider_factory=lambda _spec: provider)
+    )
+    frames: list[str] = []
+    render = dashboard._render_top
+
+    def capture(*args: object) -> object:
+        group = render(*args)  # type: ignore[arg-type]
+        console = Console(width=200)
+        with console.capture() as cap:
+            console.print(group)
+        frames.append(cap.get())
+        return group
+
+    probes: list[int] = []
+
+    async def next_refresh(events: list[asyncio.Event], timeout: float | None) -> None:
+        probes.append(len(provider.commands))
+        if len(probes) == 1:
+            store.start("web")  # `spero start` while the dashboard runs
+        else:
+            events[0].set()  # the dashboard's stop event: leave the loop
+
+    monkeypatch.setattr(dashboard, "_render_top", capture)
+    monkeypatch.setattr(dashboard, "_wait_first", next_refresh)
+    await dashboard.run_top(load_policy_str(POLICY), interval=999, store=False)
+
+    _, stopped, started = frames  # the first frame is painted before any check
+    assert "stopped on request" in stopped and "DOWN" not in stopped
+    assert "DOWN" in started
+    assert probes[0] == 0 and probes[1] > 0
+
+
+def test_top_remote_renders_a_stopped_target() -> None:
+    from rich.console import Console
+
+    from spero.dashboard import _render_remote
+
+    status = {"targets": [{"target": "web", "healthy": True, "stopped": True}]}
+    console = Console(width=200)
+    with console.capture() as cap:
+        console.print(_render_remote(status, []))
+    out = cap.get()
+    assert "stopped" in out and "healthy" not in out
 
 
 def test_stop_command_rejects_an_unknown_target(cli_env: tuple[str, SQLStopStore]) -> None:

@@ -29,11 +29,13 @@ from typing import Any
 from rich.console import Console, Group, RenderableType
 from rich.panel import Panel
 from rich.table import Table
+from sqlalchemy import Engine as SAEngine
 
 from spero import __version__
 from spero.core.engine import ActionStatus, Engine, TargetOutcome
 from spero.core.models import Policy, RemediationSpec, TargetPolicy
 from spero.store import Event, init_db, make_engine
+from spero.store.stop import SQLStopStore
 from spero.ui import STATUS_STYLE, event_style
 
 console = Console()
@@ -48,7 +50,7 @@ def _now() -> str:
     return datetime.now().strftime("%H:%M:%S")
 
 
-def _store_engine() -> object:
+def _store_engine() -> SAEngine:
     from spero.config import settings
 
     engine = make_engine(settings.database_url)
@@ -86,7 +88,10 @@ def _render_top(
         if o is None:  # first paint, before the first cycle returns
             table.add_row(t.name, t.provider, t.probe.type, "[dim]...[/]", "", "", "")
             continue
-        health = "[green]healthy[/]" if o.healthy else "[red]DOWN[/]"
+        if o.stopped:
+            health = "[yellow]stopped[/]"
+        else:
+            health = "[green]healthy[/]" if o.healthy else "[red]DOWN[/]"
         action = ""
         if o.action is not None:
             style = STATUS_STYLE.get(o.action.status, "white")
@@ -124,7 +129,9 @@ def _render_remote(status: dict, events: list[dict], server_version: str = "") -
     table.add_column("Detail", overflow="fold")
     for t in targets:
         healthy = t.get("healthy")
-        if healthy is None:
+        if t.get("stopped"):
+            health = "[yellow]stopped[/]"
+        elif healthy is None:
             health = "[dim]...[/]"
         else:
             health = "[green]healthy[/]" if healthy else "[red]DOWN[/]"
@@ -206,12 +213,14 @@ async def run_top(policy_obj: object, *, interval: float, store: bool) -> None:
 
     assert isinstance(policy_obj, Policy)
     state = _TopState()
-    store_engine = _store_engine() if store else None
+    db = _store_engine()  # requested stops are read from it even without --store
 
     async def _approve(target: TargetPolicy, spec: RemediationSpec) -> bool:
         return target.name in state.approved
 
-    engine = Engine(policy_obj, approver=_approve, approver_name="human")
+    engine = Engine(
+        policy_obj, approver=_approve, approver_name="human", stop_store=SQLStopStore(db)
+    )
 
     stop = asyncio.Event()
     wake = asyncio.Event()  # any keypress wakes the loop so the UI reacts promptly
@@ -233,14 +242,16 @@ async def run_top(policy_obj: object, *, interval: float, store: bool) -> None:
             while not state.quit and not stop.is_set():
                 if not state.paused:
                     state.outcomes = await engine.run_cycle()
-                    # One-shot approvals: forget targets whose action just applied.
+                    # One-shot approvals: forget targets whose action just applied, and
+                    # stopped ones, so a start does not replay an old approval.
                     state.approved -= {
                         o.target
                         for o in state.outcomes
-                        if o.action is not None and o.action.status is ActionStatus.applied
+                        if o.stopped
+                        or (o.action is not None and o.action.status is ActionStatus.applied)
                     }
-                    if store_engine is not None:
-                        await engine.persist(store_engine)
+                    if store:
+                        await engine.persist(db)
                 live.update(
                     _render_top(policy_obj, state.outcomes, engine.events, state.paused),
                     refresh=True,

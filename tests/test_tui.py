@@ -10,11 +10,29 @@
 
 from __future__ import annotations
 
+from functools import partial
+from pathlib import Path
+
 import pytest
 
+from _fakes import ScriptedProvider, systemd_handler
+from spero.core.engine import Engine
 from spero.core.models import Policy, ProbeSpec, TargetPolicy
+from spero.core.stop import StopState
+from spero.store import init_db, make_engine
+from spero.store.stop import SQLStopStore
 
 pytest.importorskip("textual")
+
+
+@pytest.fixture(autouse=True)
+def database_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Point the app's store at a throwaway database, never the default one."""
+    from spero.config import settings
+
+    url = f"sqlite:///{tmp_path / 'spero.db'}"
+    monkeypatch.setattr(settings, "database_url", url)
+    return url
 
 
 def _policy() -> Policy:
@@ -124,3 +142,46 @@ async def test_remote_app_renders_from_fake_api() -> None:
         await pilot.pause()
         assert isinstance(app.screen, InspectScreen)
         await pilot.press("q")
+
+
+async def test_app_shows_a_stopped_target_and_does_not_probe_it(
+    database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from textual.widgets import DataTable
+
+    from spero import tui
+
+    provider = ScriptedProvider(systemd_handler(active=False))
+    monkeypatch.setattr(tui, "Engine", partial(Engine, provider_factory=lambda _spec: provider))
+    db = make_engine(database_url)
+    init_db(db)
+    SQLStopStore(db).stop("nginx", StopState(stopped_at=1.0, reason="upgrade"))
+
+    app = tui.SperoTopApp(_policy(), interval=999, store=False)
+    async with app.run_test() as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        table = app.query_one("#targets", DataTable)
+        assert str(table.get_row("nginx")[3]) == "stopped"
+        assert str(table.get_row("nginx")[6]) == "stopped on request: upgrade"
+        assert provider.commands == []
+
+        SQLStopStore(db).start("nginx")  # `spero start` while the dashboard runs
+        app.action_refresh()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert str(table.get_row("nginx")[3]) == "DOWN"
+        assert provider.commands
+
+
+async def test_remote_app_shows_a_stopped_target() -> None:
+    from textual.widgets import DataTable
+
+    from spero.tui import SperoRemoteApp
+
+    app = SperoRemoteApp("http://127.0.0.1:9", interval=999)
+    app.paused = True  # no polling: the status is painted directly
+    async with app.run_test() as pilot:
+        app._repaint({"targets": [{"target": "orders", "healthy": True, "stopped": True}]})
+        await pilot.pause()
+        assert str(app.query_one("#targets", DataTable).get_row("orders")[3]) == "stopped"
