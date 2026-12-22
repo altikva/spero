@@ -60,6 +60,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`spero top` honours a requested stop**: both local dashboards read the stop
+  store, with or without `--store`, so a target stopped with `spero stop` shows
+  as `stopped` and is not probed or remediated. A pending approval for it is
+  dropped. `top --remote` shows `stopped` too.
 - **`port` probe without `ss`**: the probe now falls back to `netstat -an`
   where `ss` is missing (macOS, BSD, minimal Linux images) instead of always
   failing. When neither tool exists, it reports that the sockets could not be
