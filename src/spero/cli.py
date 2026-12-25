@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import time
 
 import questionary
 import typer
@@ -38,10 +39,13 @@ from spero.config import settings
 from spero.core.engine import ActionStatus, Engine, TargetOutcome, deny_all
 from spero.core.models import Autonomy, RemediationSpec, TargetPolicy
 from spero.core.policy import load_policy
+from spero.core.stop import StopState
 from spero.probes import build_probe
 from spero.providers.host import make_provider
 from spero.remediations import build_remediation
 from spero.store import Event, init_db, make_engine, recent_events
+from spero.store.breaker import SQLBreakerStore
+from spero.store.stop import SQLStopStore
 from spero.ui import BANNER, STATUS_STYLE
 
 app = typer.Typer(add_completion=False, help="Spero - self-healing supervision agent.")
@@ -55,6 +59,7 @@ _EXAMPLES = (
     "[cyan]spero run[/]                    run one supervision cycle\n"
     "[cyan]spero watch[/]                  supervise continuously until Ctrl-C\n"
     "[cyan]spero heal[/] nginx             probe a target, walk its remediations\n"
+    "[cyan]spero stop[/] nginx             stop supervising a target on purpose\n"
     '[cyan]spero ask[/] "what flapped?"    natural-language query over events\n'
     "[cyan]spero serve[/]                  run the control-plane API on :8800"
 )
@@ -111,10 +116,86 @@ def status(
     table.add_column("Provider")
     table.add_column("Probe")
     table.add_column("Autonomy")
+    table.add_column("Breaker")
+    table.add_column("Supervision")
+    store_engine = _store_engine()
+    breakers = SQLBreakerStore(store_engine) if any(t.breaker for t in p.targets) else None
+    stops = SQLStopStore(store_engine).all()
     for t in p.targets:
         autonomy = ", ".join(sorted({r.autonomy.value for r in t.remediations})) or "-"
-        table.add_row(t.name, t.provider, t.probe.type, autonomy)
+        supervision = "[yellow]stopped[/]" if t.name in stops else "on"
+        table.add_row(
+            t.name, t.provider, t.probe.type, autonomy, _breaker_cell(t, breakers), supervision
+        )
     console.print(table)
+
+
+def _breaker_cell(t: TargetPolicy, breakers: SQLBreakerStore | None) -> str:
+    if t.breaker is None or breakers is None:
+        return "-"
+    state = breakers.load(t.name)
+    if state.tripped:
+        return "[bold red]tripped[/]"
+    state.prune(t.breaker, time.time())
+    return f"{len(state.restarts)}/{t.breaker.max_restarts} in {t.breaker.window_s}s"
+
+
+@app.command()
+def reset(
+    target: str = typer.Argument(..., help="Target whose restart breaker to reset."),
+) -> None:
+    """Reset a target's crash-loop breaker so remediation resumes.
+
+    Clears the restart history too. A running daemon picks it up at the target's
+    next check.
+    """
+    if SQLBreakerStore(_store_engine()).reset(target):
+        console.print(f"[green]breaker reset[/] for {target}")
+    else:
+        console.print(f"[dim]{target}: breaker was not tripped (restart history cleared)[/]")
+
+
+@app.command()
+def stop(
+    target: str = typer.Argument(..., help="Target to stop supervising."),
+    reason: str = typer.Option("", help="Why it is stopped, kept in the audit trail."),
+    policy: str = typer.Option(settings.policy_path, help="Path to the policy file."),
+) -> None:
+    """Stop supervising a target on purpose, until `spero start`.
+
+    A stopped target is not probed, remediated or alerted on, so stopping its
+    process is not taken for a crash. The stop is kept in the store: a running
+    daemon picks it up at the target's next check, and a restarted one keeps it.
+    """
+    _require_target(policy, target)
+    state = StopState(stopped_at=time.time(), reason=reason)
+    if SQLStopStore(_store_engine()).stop(target, state):
+        console.print(f"[yellow]stopped[/] {target}: no probe, remediation or alert until started")
+    else:
+        console.print(f"[dim]{target} was already stopped[/]")
+
+
+@app.command()
+def start(
+    target: str = typer.Argument(..., help="Target to supervise again."),
+    policy: str = typer.Option(settings.policy_path, help="Path to the policy file."),
+) -> None:
+    """Resume supervising a target stopped with `spero stop`.
+
+    A running daemon picks it up at the target's next check.
+    """
+    _require_target(policy, target)
+    if SQLStopStore(_store_engine()).start(target):
+        console.print(f"[green]started[/] {target}: supervision resumes at its next check")
+    else:
+        console.print(f"[dim]{target} was not stopped[/]")
+
+
+def _require_target(policy: str, target: str) -> None:
+    names = [t.name for t in load_policy(policy).targets]
+    if target not in names:
+        console.print(f"[red]unknown target[/] {target!r} (policy has: {', '.join(names) or '-'})")
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -139,16 +220,19 @@ async def _run_once(policy_obj: object, *, ai_approve: bool, store: bool) -> Non
 
     assert isinstance(policy_obj, Policy)
     approver = AIApprover(_llm()).approve if ai_approve else deny_all
+    store_engine = _store_engine() if store else None
     engine = Engine(
         policy_obj,
         approver=approver,
         approver_name="ai" if ai_approve else "human",
         alerter=make_alerter(settings),
+        breaker_store=SQLBreakerStore(store_engine) if store_engine is not None else None,
+        stop_store=SQLStopStore(store_engine) if store_engine is not None else None,
     )
     outcomes = await engine.run_cycle()
     _render_outcomes(outcomes)
-    if store:
-        await engine.persist(_store_engine())
+    if store_engine is not None:
+        await engine.persist(store_engine)
 
 
 @app.command()
@@ -197,13 +281,15 @@ async def _run_watch(
 
     assert isinstance(policy_obj, Policy)
     approver = AIApprover(_llm()).approve if ai_approve else deny_all
+    store_engine = _store_engine() if store else None
     engine = Engine(
         policy_obj,
         approver=approver,
         approver_name="ai" if ai_approve else "human",
         alerter=make_alerter(settings),
+        breaker_store=SQLBreakerStore(store_engine) if store_engine is not None else None,
+        stop_store=SQLStopStore(store_engine) if store_engine is not None else None,
     )
-    store_engine = _store_engine() if store else None
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -260,7 +346,13 @@ def _log_reload(result: object) -> None:
 def _log_outcome(outcome: TargetOutcome) -> None:
     # Quiet on the happy path; a daemon should only speak when something matters.
     action = outcome.action
-    noteworthy = {ActionStatus.applied, ActionStatus.failed, ActionStatus.awaiting_approval}
+    noteworthy = {
+        ActionStatus.applied,
+        ActionStatus.failed,
+        ActionStatus.awaiting_approval,
+        ActionStatus.tripped,
+        ActionStatus.withheld,
+    }
     if outcome.healthy and not (action and action.status in noteworthy):
         return
     when = _now()
@@ -337,7 +429,9 @@ def diagnose(target: str = typer.Argument(..., help="Target to diagnose.")) -> N
     if not events:
         console.print(f"[dim]no recorded events for {target}[/]")
         return
-    detail = _redact(next((e.detail for e in events if e.kind == "probe_fail"), events[0].detail))
+    detail = _redact(
+        next((e.detail for e in events if e.kind in ("probe_fail", "conflict")), events[0].detail)
+    )
     recent = [_format_event(e) for e in reversed(events[:20])]  # oldest-last
     console.print(asyncio.run(diagnose_failure(target, detail, recent, _llm())))
 
@@ -434,7 +528,13 @@ def serve(
         from spero.api.supervisor import Supervisor
 
         # store-less: events stay in memory; alert channel from config (Null if unset)
-        sup = Supervisor(load_policy(policy), alerter=make_alerter(settings))
+        # Requested stops still go to the store, so `spero stop` and a restart of
+        # the server agree with what the API set.
+        sup = Supervisor(
+            load_policy(policy),
+            alerter=make_alerter(settings),
+            stop_store=SQLStopStore(_store_engine()),
+        )
     uvicorn.run(create_app(supervisor=sup), host=host, port=port)
 
 
@@ -528,7 +628,10 @@ def _render_outcomes(outcomes: list[TargetOutcome]) -> None:
     table.add_column("Action")
     table.add_column("Detail")
     for o in sorted(outcomes, key=lambda x: x.target):
-        health = "[green]ok[/]" if o.healthy else "[red]down[/]"
+        if o.stopped:
+            health = "[yellow]stopped[/]"
+        else:
+            health = "[green]ok[/]" if o.healthy else "[red]down[/]"
         if o.action is None:
             action = "-"
         else:

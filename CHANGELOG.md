@@ -16,18 +16,88 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-25
+
 ### Added
 
 - **Contributor License Agreement**: `CLA.md` and `CONTRIBUTING.md`. A `cla`
   check on every pull request asks contributors to sign once, by posting a
   comment, before their first contribution is merged.
+- **Crash-loop breaker**: an optional per-target `breaker: {max_restarts, window_s}`.
+  Once `max_restarts` successful remediations fall within `window_s` seconds,
+  the next failure trips it: no more remediation, a `breaker` event, an alert,
+  and a `tripped` status. The state lives in the store (`breaker_state` table),
+  so it survives a restart of `spero watch`. `spero reset <target>` clears it,
+  and `spero status` shows a Breaker column.
+- **Breaker backoff**: an optional `breaker.backoff: {initial_s, factor, max_s}`
+  spaces the restarts inside the window (`initial_s`, then times `factor`, up to
+  `max_s`). A target waiting on it reports a `backoff` status with the time left.
+  The delay is derived from the restarts kept in the breaker store, so it
+  survives a daemon restart and ends when the window empties or on `spero reset`.
+  Without `backoff`, nothing changes.
+- **Requested stop per target**: `spero stop <target> [--reason ...]` and
+  `spero start <target>`, plus `POST /targets/{name}/stop` and
+  `POST /targets/{name}/start` on `spero serve`. A stopped target is not
+  probed, remediated or alerted on, so stopping a process on purpose is no
+  longer taken for a crash; stopping it resolves an open alert. The stop lives
+  in the store (`target_stop` table) and survives a restart of the daemon.
+  `spero status` shows a Supervision column, `/status` a `stopped` field, and
+  `/metrics` a `spero_target_stopped` gauge.
+- **`respawn` environment**: optional `env` (variables for the started
+  process) and `env_replace` (start from exactly those variables instead of
+  merging them). Only the `local` provider supports it; a policy that sets it on
+  `ssh` or `k8s` fails at load. Results and the AI approver prompt show the
+  variable names, never their values. Providers take a new `env_replace`
+  keyword in `Provider.run`.
+- **`port` probe `expect`**: an optional check of who holds the port, as a
+  pattern searched in the holder's command line or as a PID. The holder comes
+  from `ss -ltnpH`, or `lsof` where `ss` is missing, and its command line from
+  `ps`. Results name the holder by PID and short name only: the command line
+  may carry another user's secrets, so it serves the match and is never shown,
+  stored or alerted. The probe then tells three states apart: `free` (handled as before),
+  `held_expected` (healthy) and `held_other`. A port held by another process
+  (or by one Spero cannot see) raises an alert and a `conflict` event, and no
+  remediation runs on it: the action shows as `withheld`. `ProbeResult` gains
+  `state` and `remediable` for this.
+
+### Fixed
+
+- **`spero top` shares the crash-loop breaker state**: both local dashboards use
+  the breaker store of the other commands, with or without `--store`. A tripped
+  breaker shows as `tripped` and nothing is remediated, `spero reset` applies at
+  the target's next check, and restarts made from `top` count after it exits.
+- **`spero top` honours a requested stop**: both local dashboards read the stop
+  store, with or without `--store`, so a target stopped with `spero stop` shows
+  as `stopped` and is not probed or remediated. A pending approval for it is
+  dropped. `top --remote` shows `stopped` too.
+- **`port` probe without `ss`**: the probe now falls back to `netstat -an`
+  where `ss` is missing (macOS, BSD, minimal Linux images) instead of always
+  failing. When neither tool exists, it reports that the sockets could not be
+  queried, a different message from "nothing listening".
 
 ### Security
 
-- The `mcp` extra now requires fastmcp 3.2 or later. fastmcp 2.x carried open
-  advisories, and it pulled in diskcache, which has an advisory with no fixed
-  release; fastmcp 3 no longer depends on it. Spero has no MCP server yet, so no
-  code changes.
+- Minimum versions move past releases with published advisories: PyYAML 6.0.5
+  (CVE-2026-142207), cryptography 50.0.0 and asyncssh 2.24.0.
+- The `mcp` extra now requires fastmcp 4.2.10 or later (below 5), which carries
+  the latest security fixes; fastmcp 3 is no longer accepted. fastmcp 2.x also
+  pulled in diskcache, which has an advisory with no fixed release. Spero has no
+  MCP server yet, so no code changes.
+
+### Changed
+
+- The `mcp` extra moves to fastmcp 4 (`fastmcp>=4.2.10,<5`).
+- The Docker image is built on `python:3.15-slim`, and CI now builds and
+  smoke-tests it on every pull request. The image is not published.
+- The lockfile moves to anthropic 2.21, cryptography 51, fastmcp 4.2.10, httpx
+  0.29, pydantic 2.14, PyYAML 6.0.5 and watchdog 7.1, and on the development side
+  to ruff 0.17.7 and a newer types-PyYAML, along with routine minor updates. The
+  minimum versions declared in `pyproject.toml` are unchanged apart from the four
+  listed under Security.
+- `Provider.run` takes a new `env_replace` keyword (see the `respawn` entry). A
+  provider written outside Spero must accept it.
+- Every action in the release workflow, including the PyPI publish action, is
+  pinned to a commit.
 
 ## [0.5.0] - 2026-10-20
 
@@ -189,7 +259,8 @@ A security-hardening and observability release from a full code audit.
 - **CLI** — `status`, `run`, `watch`, `heal`, `ask`, `diagnose`, `forecast`, `serve`.
 - **Control plane** — FastAPI app with `/health` and `/targets`.
 
-[Unreleased]: https://github.com/altikva/spero/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/altikva/spero/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/altikva/spero/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/altikva/spero/releases/tag/v0.5.0
 [0.4.0]: https://github.com/altikva/spero/releases/tag/v0.4.0
 [0.3.0]: https://github.com/altikva/spero/releases/tag/v0.3.0
