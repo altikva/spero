@@ -12,10 +12,12 @@ targets:
         unit: nginx.service
       interval: 30
     # crash-loop breaker: after 4 restarts within 600 s, the next failure stops
-    # remediation and alerts; `spero reset nginx` resumes it
+    # remediation and alerts; `spero reset nginx` resumes it. The optional
+    # backoff spaces the restarts: 10 s after the first, then 20 s, 40 s, ... up to 120 s
     breaker:
       max_restarts: 4
       window_s: 600
+      backoff: {initial_s: 10, factor: 2, max_s: 120}
     remediations:
       - type: restart
         params:

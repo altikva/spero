@@ -33,7 +33,7 @@ dependencies = [
     "alembic>=1.13",
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
-    "pyyaml>=6.0.2",            # 6.0.0/6.0.1 fail to build on Python 3.12+
+    "pyyaml>=6.0.5",            # first release with the fix for CVE-2026-142207
     "cryptography>=42.0",
     "apscheduler>=3.10,<4",    # 4.x is still alpha with a rewritten API; cap it
     "httpx>=0.27",
@@ -48,7 +48,7 @@ certs = ["cryptography>=42"]
 # Phase 3 — AI layer: predictive, root-cause, NL interface
 ai = ["anthropic>=0.69", "rank-bm25>=0.2"]
 # Phase 3 — expose Spero to agents over MCP
-mcp = ["fastmcp>=3.2,<5"]      # 3.2 is the first release without known advisories
+mcp = ["fastmcp>=4.2.10,<5"]   # first 4.x release with the latest security fixes
 # Rich interactive `spero top` (mouse, row selection, scrollback). Falls back to a
 # rich.Live dashboard when this is not installed, so the command always works.
 tui = ["textual>=0.60"]
@@ -93,6 +93,12 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-q"
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# Third-party only: asyncssh still imports DSA, which cryptography deprecates.
+# Matched by message and module so Spero's own deprecations still fail the run.
+filterwarnings = [
+    "ignore:DSA is deprecated and support will be removed:cryptography.utils.CryptographyDeprecationWarning:asyncssh.*",
+]
 
 [tool.coverage.run]
 source = ["spero"]
