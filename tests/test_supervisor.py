@@ -38,6 +38,7 @@ def test_status_pending_before_first_probe() -> None:
         "provider": "local",
         "probe": "systemd",
         "healthy": None,
+        "stopped": False,
         "failures": 0,
         "detail": "",
         "action": None,

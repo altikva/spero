@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, ClassVar
 
 from rich.text import Text
+from sqlalchemy import Engine as SAEngine
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.screen import ModalScreen
@@ -32,6 +33,8 @@ from textual.worker import Worker
 from spero import __version__
 from spero.core.engine import ActionStatus, Engine
 from spero.core.models import Policy, RemediationSpec, TargetPolicy
+from spero.store.breaker import SQLBreakerStore
+from spero.store.stop import SQLStopStore
 from spero.ui import BANNER as _BANNER
 from spero.ui import COLUMNS as _COLUMNS
 from spero.ui import STATUS_STYLE as _STATUS_STYLE
@@ -142,8 +145,15 @@ class SperoTopApp(App[None]):
         super().__init__()
         self.policy = policy
         self.interval = interval
-        self.engine = Engine(policy, approver=self._approve, approver_name="human")
-        self.store_engine = _make_store_engine() if store else None
+        db = _make_store_engine()  # stops and breaker state live here, --store or not
+        self.engine = Engine(
+            policy,
+            approver=self._approve,
+            approver_name="human",
+            stop_store=SQLStopStore(db),
+            breaker_store=SQLBreakerStore(db),
+        )
+        self.store_engine = db if store else None
         self.paused = False
         self.approved: set[str] = set()
         self.latest: dict[str, object] = {}
@@ -191,14 +201,19 @@ class SperoTopApp(App[None]):
         self.approved -= {
             o.target
             for o in outcomes
-            if o.action is not None and o.action.status is ActionStatus.applied
+            if o.stopped or (o.action is not None and o.action.status is ActionStatus.applied)
         }
         if self.store_engine is not None:
             await self.engine.persist(self.store_engine)
 
         table = self.query_one("#targets", DataTable)
         for o in outcomes:
-            health = Text("healthy", style="green") if o.healthy else Text("DOWN", style="bold red")
+            if o.stopped:
+                health = Text("stopped", style="yellow")
+            elif o.healthy:
+                health = Text("healthy", style="green")
+            else:
+                health = Text("DOWN", style="bold red")
             if o.action is not None:
                 style = _STATUS_STYLE.get(o.action.status, "white")
                 action = Text(f"{o.action.remediation}:{o.action.status.value}", style=style)
@@ -359,7 +374,7 @@ class SperoTopApp(App[None]):
         self.push_screen(FollowScreen(f"logs -f: {name}", lambda: stream_logs(target)))
 
 
-def _make_store_engine() -> object:
+def _make_store_engine() -> SAEngine:
     from spero.config import settings
     from spero.store import init_db, make_engine
 
@@ -441,7 +456,9 @@ class SperoRemoteApp(App[None]):
         for t in status.get("targets", []):
             name = str(t.get("target", ""))
             healthy = t.get("healthy")
-            if healthy is None:
+            if t.get("stopped"):
+                health = Text("stopped", style="yellow")
+            elif healthy is None:
                 health = Text("...", style="dim")
             else:
                 health = (

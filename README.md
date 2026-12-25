@@ -78,6 +78,8 @@ spero run --ai-approve             # agentic: the model decides gated remediatio
 spero watch                        # supervise continuously, each target on its interval
 spero top                          # live k9s-style dashboard (needs the tui extra)
 spero heal nginx                   # probe one target, walk its remediations interactively
+spero stop nginx --reason upgrade  # stop supervising on purpose (no probe, fix or alert)
+spero start nginx                  # supervise it again
 spero ask "what flapped today?"    # natural-language query over the event history
 spero diagnose nginx               # LLM root-cause sketch for a target
 spero forecast disk-root           # predictive: when a disk crosses a threshold
