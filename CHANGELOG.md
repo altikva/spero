@@ -75,10 +75,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
-- The `mcp` extra now requires fastmcp 3.2 or later. fastmcp 2.x carried open
-  advisories, and it pulled in diskcache, which has an advisory with no fixed
-  release; fastmcp 3 no longer depends on it. Spero has no MCP server yet, so no
-  code changes.
+- PyYAML 6.0.5 or later is now required: it is the first release with the fix
+  for CVE-2026-142207.
+- The `mcp` extra now requires fastmcp 4.2.10 or later (below 5), which carries
+  the latest security fixes. fastmcp 2.x also pulled in diskcache, which has an
+  advisory with no fixed release. Spero has no MCP server yet, so no code
+  changes.
 
 ## [0.5.0] - 2026-10-20
 
