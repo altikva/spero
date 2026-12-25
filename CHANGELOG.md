@@ -75,12 +75,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
-- PyYAML 6.0.5 or later is now required: it is the first release with the fix
-  for CVE-2026-142207.
+- Minimum versions move past releases with published advisories: PyYAML 6.0.5
+  (CVE-2026-142207), cryptography 50.0.0 and asyncssh 2.24.0.
 - The `mcp` extra now requires fastmcp 4.2.10 or later (below 5), which carries
-  the latest security fixes. fastmcp 2.x also pulled in diskcache, which has an
-  advisory with no fixed release. Spero has no MCP server yet, so no code
-  changes.
+  the latest security fixes; fastmcp 3 is no longer accepted. fastmcp 2.x also
+  pulled in diskcache, which has an advisory with no fixed release. Spero has no
+  MCP server yet, so no code changes.
 
 ## [0.5.0] - 2026-10-20
 
