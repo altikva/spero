@@ -47,6 +47,22 @@ async def test_process_probe_healthy() -> None:
 async def test_process_probe_unhealthy() -> None:
     r = await ProcessProbe(name="redis").check(ScriptedProvider(fixed(1)))
     assert not r.healthy
+    assert r.remediable
+
+
+@pytest.mark.parametrize(
+    ("rc", "stderr"),
+    [
+        (3, "pgrep: Cannot get process list"),
+        (124, "timed out after 15s"),
+        (127, "FileNotFoundError: pgrep"),
+        (255, ""),
+    ],
+)
+async def test_process_probe_that_cannot_list_is_not_remediable(rc: int, stderr: str) -> None:
+    r = await ProcessProbe(name="redis").check(ScriptedProvider(fixed(rc, "", stderr)))
+    assert (r.healthy, r.state, r.remediable) == (False, "unknown", False)
+    assert (stderr or "rc=255") in r.detail
 
 
 async def test_process_probe_with_user_builds_command() -> None:
