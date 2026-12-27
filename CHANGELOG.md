@@ -60,6 +60,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`process` probe when `pgrep` fails**: a missing `pgrep`, a refused process
+  list, a timeout or a lost connection was reported as "no process matching",
+  so an `auto` respawn could start a second copy of a live process. The target
+  now alerts as `unknown` and no remediation runs until the processes can be
+  listed again.
 - **`spero top` shares the crash-loop breaker state**: both local dashboards use
   the breaker store of the other commands, with or without `--store`. A tripped
   breaker shows as `tripped` and nothing is remediated, `spero reset` applies at
