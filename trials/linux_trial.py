@@ -10,7 +10,8 @@
 """Usage: python linux_trial.py <spero binary> <empty output dir> [part ...]
 
 Parts: ``lifecycle`` (any POSIX system), ``store`` (a full loop-mounted disk on
-Linux as root, a read-only store elsewhere) and ``systemd`` (Linux as root: it
+Linux as root, a read-only store elsewhere), ``serve`` (the limit on the events
+that ``spero serve`` keeps in memory) and ``systemd`` (Linux as root: it
 installs a ``spero`` user, ``/opt/spero`` and ``spero.service``, so use a machine
 you can throw away). All of them by default.
 
@@ -20,6 +21,7 @@ marked SEEN are observations to read, with no expected value.
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 import shutil
@@ -27,11 +29,13 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
 LINUX = platform.system() == "Linux"
 UNIT = "spero.service"
+PORT = 18080
 REPO = Path(__file__).resolve().parent.parent
 
 # The supervised program. Every start appends its PID to <mode>.pids.
@@ -163,9 +167,12 @@ class Cli:
         )
 
     def watch(self, policy: Path) -> subprocess.Popen[bytes]:
+        return self.start("watch", "--policy", str(policy))
+
+    def start(self, *args: str) -> subprocess.Popen[bytes]:
         with self.log.open("ab") as out:
             return subprocess.Popen(
-                [self.spero, "watch", "--policy", str(policy)],
+                [self.spero, *args],
                 cwd=self.work,
                 env=self.env,
                 stdout=out,
@@ -322,6 +329,72 @@ def store(spero: str, out: Path, report: Report) -> None:
         disk.close()
 
 
+def fetch(path: str) -> dict[str, object]:
+    with urllib.request.urlopen(f"http://127.0.0.1:{PORT}{path}", timeout=20) as answer:
+        body: dict[str, object] = json.load(answer)
+        return body
+
+
+def memory(pid: int) -> str:
+    status = Path(f"/proc/{pid}/status")
+    if not status.exists():
+        return "unknown"
+    line = next(ln for ln in status.read_text().splitlines() if ln.startswith("VmRSS"))
+    return f"{int(line.split()[1]) // 1024} MB"
+
+
+def serve(spero: str, out: Path, report: Report) -> None:
+    report.title("spero serve past the limit on the events kept in memory")
+    work = out / "serve"
+    work.mkdir()
+    policy = work / "policy.yaml"
+    # Two events per check: the failure, and the action it suggests.
+    targets = [
+        f"""  - name: down-{i}
+    probe: {{type: command, interval: 1, params: {{command: "false"}}}}
+    remediations:
+      - {{type: respawn, autonomy: suggest, params: {{start: "true"}}}}
+"""
+        for i in range(200)
+    ]
+    write_policy(policy, *targets)
+    cli = Cli(spero, work, work / "state.db")
+    server = cli.start("serve", "--policy", str(policy), "--port", str(PORT))
+
+    def answers(path: str) -> dict[str, object] | None:
+        try:
+            return fetch(path)
+        except OSError:
+            return None
+
+    def dropped() -> int:
+        return int(str((answers("/events?limit=1") or {}).get("dropped", -1)))
+
+    try:
+        up = within(30, lambda: answers("/health") is not None or server.poll() is not None)
+        if up is None or server.poll() is not None:
+            report.check(False, "it does not answer, see serve/watch.log")
+            return
+        report.check(dropped() == 0, "nothing is lost at first")
+        t = within(240, lambda: dropped() > 0)
+        report.check(t is not None, f"the limit is reached ({took(t)})")
+        before = memory(server.pid)
+        body = fetch("/events?limit=20000")
+        events, first = body["events"], int(str(body["dropped"]))
+        assert isinstance(events, list)
+        report.check(len(events) == 10_000, f"10,000 events are kept ({len(events)})")
+        time.sleep(10)
+        report.check(dropped() > first, f"the count goes on ({first}, then {dropped()})")
+        n = len(fetch("/events?limit=20000")["events"])  # type: ignore[arg-type]
+        report.check(n == 10_000, f"still 10,000 events ({n})")
+        report.seen(f"memory at the limit: {before}, 10 s later: {memory(server.pid)}")
+        lines = [ln for ln in cli.log.read_text().splitlines() if "lost since the start" in ln]
+        report.check(len(lines) in (1, 2), f"the log says so without repeating itself: {lines}")
+    finally:
+        server.send_signal(signal.SIGTERM)
+        report.seen(f"exit code after SIGTERM: {server.wait(30)}")
+
+
 def sh(*args: str, check: bool = True) -> str:
     done = subprocess.run(args, capture_output=True, text=True)
     if check and done.returncode:
@@ -414,7 +487,7 @@ def systemd_stop(mode: str, home: Path, out: Path, report: Report) -> None:
     )
 
 
-PARTS = {"lifecycle": lifecycle, "store": store, "systemd": systemd}
+PARTS = {"lifecycle": lifecycle, "store": store, "serve": serve, "systemd": systemd}
 
 
 def main() -> int:
