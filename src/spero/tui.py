@@ -210,6 +210,8 @@ class SperoTopApp(App[None]):
         for o in outcomes:
             if o.stopped:
                 health = Text("stopped", style="yellow")
+            elif o.unsupervised:
+                health = Text("not supervised", style="dim")
             elif o.healthy:
                 health = Text("healthy", style="green")
             else:
@@ -449,6 +451,8 @@ class SperoRemoteApp(App[None]):
             healthy = t.get("healthy")
             if t.get("stopped"):
                 health = Text("stopped", style="yellow")
+            elif t.get("supervised") is False:
+                health = Text("not supervised", style="dim")
             elif healthy is None:
                 health = Text("...", style="dim")
             else:

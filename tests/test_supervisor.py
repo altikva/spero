@@ -39,6 +39,7 @@ def test_status_pending_before_first_probe() -> None:
         "probe": "systemd",
         "healthy": None,
         "stopped": False,
+        "supervised": True,
         "failures": 0,
         "detail": "",
         "action": None,

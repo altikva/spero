@@ -27,6 +27,13 @@ remediated or alerted on until it is started again.
 A target that reads as not ready can be given a delay (``unready_grace_s``): until
 it has stayed so for that long, readings are recorded and nothing else happens.
 A failed reading is not delayed.
+
+An ``owned`` target is not probed. Spero is the parent of its process (see
+``spero.providers.owned``), and each check brings that process in line with what
+is wanted: a crash is restarted at once under the breaker, a clean exit is left
+alone until ``spero start``, a requested stop ends the process. Only an engine
+given an owned provider does this; the others report such a target as not
+supervised and touch nothing.
 """
 
 from __future__ import annotations
@@ -44,8 +51,10 @@ from spero.core.models import Autonomy, Policy, RemediationSpec, TargetPolicy
 from spero.core.stop import MemoryStopStore, StopState, StopStore
 from spero.probes import build_probe
 from spero.probes.base import NOT_READY
+from spero.probes.owned import OwnedProcessProbe
 from spero.providers.base import Provider
 from spero.providers.host import make_provider
+from spero.providers.owned import OWNED, Child, LaunchSpec, OwnedProvider, describe_exit
 from spero.remediations import build_remediation
 from spero.store.db import error_reason, session_scope
 from spero.store.models import Event
@@ -90,6 +99,9 @@ class TargetOutcome:
     action: ActionOutcome | None = None
     # Stopped on request: not probed, so ``healthy`` only means "not failing".
     stopped: bool = False
+    # An owned target seen by an engine that does not supervise such targets:
+    # ``healthy`` only means "not failing" here too.
+    unsupervised: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -117,6 +129,7 @@ class Engine:
         stop_store: StopStore | None = None,
         clock: Callable[[], float] = time.time,
         delay_unready: bool = True,
+        owned: OwnedProvider | None = None,
     ) -> None:
         self.policy = policy
         self.provider_factory = provider_factory
@@ -130,6 +143,17 @@ class Engine:
         self.clock = clock
         # False for a single cycle, which cannot wait out a delay.
         self.delay_unready = delay_unready
+        # Given by `spero watch` only: without it no owned process is started.
+        self.owned = owned
+        # Owned targets whose process crashed and is due a restart, and those
+        # whose clean exit or freeze has already been reported.
+        self._crashed: set[str] = set()
+        self._exit_alerted: set[str] = set()
+        self._frozen_reported: set[str] = set()
+        # Clean exits the store has not taken yet.
+        self._unsaved_exits: dict[str, float] = {}
+        # Last error of each owned target, so one that lasts is recorded once.
+        self._owned_errors: dict[str, str] = {}
         # When each target was first read as not ready, until it reads healthy.
         self._unready_since: dict[str, float] = {}
         self._failures: dict[str, int] = {}
@@ -187,6 +211,10 @@ class Engine:
         if name in self._stopped:
             return
         self._stopped.add(name)
+        self._crashed.discard(name)
+        self._exit_alerted.discard(name)
+        self._frozen_reported.discard(name)
+        self._unsaved_exits.pop(name, None)
         self._failures.pop(name, None)
         self._unready_since.pop(name, None)
         self._conflicts.discard(name)
@@ -252,6 +280,9 @@ class Engine:
                 self._unready_since.pop(name, None)
                 self._conflicts.discard(name)
                 self._blocked.discard(name)
+                self._crashed.discard(name)
+                self._exit_alerted.discard(name)
+                self._frozen_reported.discard(name)
                 if name in self._open_alerts:
                     self._open_alerts.discard(name)
                     try:
@@ -262,6 +293,10 @@ class Engine:
                 self._blocked.discard(name)
                 self._failures.pop(name, None)
                 self._unready_since.pop(name, None)
+                if new[name].provider != OWNED:
+                    self._crashed.discard(name)
+                    self._exit_alerted.discard(name)
+                    self._frozen_reported.discard(name)
             self._stopped -= set(change.removed)
             self._retired = (self._retired | set(change.removed)) - set(new)
             self.policy = policy
@@ -291,13 +326,22 @@ class Engine:
         # One misbehaving target (a probe/remediation that *raises*) must never take
         # down supervision of the others, so isolate every target here.
         try:
-            return await self._supervise_inner(target)
+            outcome = await self._supervise_inner(target)
+            self._owned_errors.pop(target.name, None)
+            return outcome
         except Exception as exc:
-            self._record(target.provider, target.name, "error", f"{type(exc).__name__}: {exc}")
+            error = f"{type(exc).__name__}: {exc}"
+            # An owned target is checked twice a second.
+            if target.provider != OWNED or self._owned_errors.get(target.name) != error:
+                self._record(target.provider, target.name, "error", error)
+            if target.provider == OWNED:
+                self._owned_errors[target.name] = error
             failures = self._failures.get(target.name, 0)
             return TargetOutcome(target.name, False, f"error: {exc}", failures)
 
     async def _supervise_inner(self, target: TargetPolicy) -> TargetOutcome:
+        if target.provider == OWNED:
+            return await self._supervise_owned(target)
         stopped = await self._stopped_outcome(target)
         if stopped is not None:
             return stopped
@@ -364,7 +408,8 @@ class Engine:
         """
         if target.breaker is None:
             return None
-        if all(s.autonomy is Autonomy.suggest for s in target.remediations):
+        # An owned target has no remediations, and is restarted nonetheless.
+        if target.remediations and all(s.autonomy is Autonomy.suggest for s in target.remediations):
             return None
         unread = self._unread_stops.get(target.name)
         if unread is not None:
@@ -456,27 +501,9 @@ class Engine:
 
         breaker: BreakerState | None = None
         if target.breaker is not None and fault is None:
-            breaker = await asyncio.to_thread(self.breaker_store.load, target.name)
-            if breaker.tripped:
-                return ActionOutcome(spec.type, ActionStatus.tripped, breaker.detail)
-            now = self.clock()
-            if breaker.should_trip(target.breaker, now):
-                breaker.tripped_at = now
-                breaker.detail = (
-                    f"{len(breaker.restarts)} restarts within {target.breaker.window_s}s; "
-                    f"remediation stopped until `spero reset {target.name}`"
-                )
-                unsaved = await self._save_breaker(node, target.name, breaker, breaker.detail)
-                if unsaved is not None:
-                    return ActionOutcome(spec.type, ActionStatus.withheld, unsaved)
-                self._record(node, target.name, "breaker", f"tripped: {breaker.detail}")
-                await self.alerter.fire(target.name, f"restart breaker tripped: {breaker.detail}")
-                return ActionOutcome(spec.type, ActionStatus.tripped, breaker.detail)
-            left = breaker.backoff_left(target.breaker, now)
-            if left > 0:
-                return ActionOutcome(
-                    spec.type, ActionStatus.backoff, f"{left:.0f}s left before the next restart"
-                )
+            breaker, blocked = await self._check_breaker(node, target, spec.type)
+            if blocked is not None:
+                return blocked
 
         if self.policy.frozen:
             self._record(node, target.name, "remediation", f"frozen: skipped {spec.type}")
@@ -518,6 +545,265 @@ class Engine:
         if restart is not None:
             await self._release_restart(node, target.name, restart)
         return ActionOutcome(spec.type, ActionStatus.failed, res.detail)
+
+    async def _check_breaker(
+        self, node: str, target: TargetPolicy, action: str
+    ) -> tuple[BreakerState, ActionOutcome | None]:
+        """The breaker state of ``target``, and why ``action`` may not run now, if so.
+
+        Trips the breaker when the restarts in the window reached the limit.
+        """
+        assert target.breaker is not None
+        breaker = await asyncio.to_thread(self.breaker_store.load, target.name)
+        if breaker.tripped:
+            return breaker, ActionOutcome(action, ActionStatus.tripped, breaker.detail)
+        now = self.clock()
+        if breaker.should_trip(target.breaker, now):
+            breaker.tripped_at = now
+            breaker.detail = (
+                f"{len(breaker.restarts)} restarts within {target.breaker.window_s}s; "
+                f"remediation stopped until `spero reset {target.name}`"
+            )
+            unsaved = await self._save_breaker(node, target.name, breaker, breaker.detail)
+            if unsaved is not None:
+                return breaker, ActionOutcome(action, ActionStatus.withheld, unsaved)
+            self._record(node, target.name, "breaker", f"tripped: {breaker.detail}")
+            await self.alerter.fire(target.name, f"restart breaker tripped: {breaker.detail}")
+            return breaker, ActionOutcome(action, ActionStatus.tripped, breaker.detail)
+        left = breaker.backoff_left(target.breaker, now)
+        if left > 0:
+            detail = f"{left:.0f}s left before the next restart"
+            return breaker, ActionOutcome(action, ActionStatus.backoff, detail)
+        return breaker, None
+
+    async def release_owned(self, name: str, why: str) -> None:
+        """Stop the process of ``name``, if any, and say so in the audit trail."""
+        if self.owned is None:
+            return
+        child = await self.owned.stop(name)
+        if child is not None:
+            self._record(OWNED, name, "stop", f"stopped {child.describe()}: {why}")
+
+    async def close_owned(self) -> None:
+        """Stop every owned process, all at once (shutdown)."""
+        if self.owned is None:
+            return
+        for name, child in (await self.owned.close()).items():
+            self._record(OWNED, name, "stop", f"stopped {child.describe()}: shutting down")
+
+    async def _supervise_owned(self, target: TargetPolicy) -> TargetOutcome:
+        name = target.name
+        stopped = await self._stopped_outcome(target)
+        if stopped is not None:
+            await self.release_owned(name, "stopped on request")
+            return stopped
+        owned = self.owned
+        if owned is None:
+            detail = "not supervised in this mode: only `spero watch` starts it"
+            return TargetOutcome(name, True, detail, unsupervised=True)
+        if owned.closed or name in self._retired:
+            return TargetOutcome(name, True, "supervision is ending")
+
+        probe = build_probe(target.probe)
+        assert isinstance(probe, OwnedProcessProbe)
+        spec = probe.spec
+        alerts: list[str] = []  # sent last, so a slow channel does not delay a restart
+
+        child = owned.child(name)
+        if child is not None and child.ended and not child.reported:
+            if child.exit_code == 0:
+                self._unsaved_exits[name] = self.clock()
+                how = f"{child.describe()} exited with code 0"
+                self._record(OWNED, name, "probe_fail", f"{how}; not restarted")
+            else:
+                assert child.exit_code is not None
+                how = f"{child.describe()} {describe_exit(child.exit_code)}"
+                alerts += self._owned_crash(name, how)
+            child.reported = True
+
+        # A changed target takes its new settings, unless the freeze holds the old
+        # process as it is until it lifts. One that is ending is left to end, so
+        # that how it ended is not lost.
+        stale = child is not None and child.tag != target and (child.running or child.ended)
+        if stale and not self.policy.frozen:
+            await self.release_owned(name, "settings changed")
+            child = None
+
+        exited, unread = await self._clean_exit(name)
+        if exited:
+            return await self._owned_exited(name, spec.program, child, alerts)
+        if unread is None:
+            self._exit_alerted.discard(name)
+
+        if child is not None and not child.ended:
+            return await self._owned_alive(target, child, alerts)
+        return await self._owned_launch(target, spec, alerts, unread)
+
+    async def _clean_exit(self, name: str) -> tuple[bool, str | None]:
+        """Whether ``name`` waits for ``spero start``, and why that cannot be read.
+
+        A clean exit seen here holds even while the store cannot take or give it.
+        """
+        written = False
+        try:
+            if name in self._unsaved_exits:
+                at = self._unsaved_exits[name]
+                await asyncio.to_thread(self.stop_store.record_clean_exit, name, at)
+                del self._unsaved_exits[name]
+                written = True
+            return await asyncio.to_thread(self.stop_store.clean_exit, name) is not None, None
+        except Exception as exc:
+            known = written or name in self._unsaved_exits or name in self._exit_alerted
+            return known, error_reason(exc)
+
+    def _owned_crash(self, name: str, how: str) -> list[str]:
+        """Count a failure of an owned process. Returns the alert to send, if one."""
+        self._crashed.add(name)
+        n = self._failures.get(name, 0) + 1
+        self._failures[name] = n
+        self._record(OWNED, name, "probe_fail", f"[{n}] {how}")
+        if name in self._open_alerts:
+            return []
+        self._open_alerts.add(name)
+        return [how]
+
+    async def _send(self, name: str, alerts: list[str]) -> None:
+        for detail in alerts:
+            try:
+                await self.alerter.fire(name, detail)
+            except Exception as exc:  # a failing alert channel must not block supervision
+                # The message may quote the channel's URL, which is a secret.
+                self._record(OWNED, name, "error", f"alert failed: {type(exc).__name__}")
+
+    async def _owned_exited(
+        self, name: str, program: str, child: Child | None, alerts: list[str]
+    ) -> TargetOutcome:
+        """A clean exit: down, and left alone until ``spero start``."""
+        self._crashed.discard(name)
+        who = child.describe() if child is not None and child.exit_code == 0 else program
+        detail = (
+            f"{who} exited with code 0 and will not be restarted; "
+            f"start it again with `spero start {name}`"
+        )
+        if name not in self._exit_alerted:
+            self._exit_alerted.add(name)
+            self._open_alerts.add(name)
+            alerts.append(detail)
+        await self._send(name, alerts)
+        return TargetOutcome(name, False, detail, self._failures.get(name, 0))
+
+    async def _owned_alive(
+        self, target: TargetPolicy, child: Child, alerts: list[str]
+    ) -> TargetOutcome:
+        name = target.name
+        if not child.running:
+            await self._send(name, alerts)
+            detail = f"{child.describe()} ended; stopping what it left behind"
+            return TargetOutcome(name, False, detail, self._failures.get(name, 0))
+        detail = f"{child.describe()} running"
+        # Recovered once it has stayed up for a probe interval: resolving at once
+        # would open and close an alert on every turn of a crash loop.
+        if self.clock() - child.started_at >= target.probe.interval:
+            self._failures.pop(name, None)
+            if name in self._open_alerts:
+                self._open_alerts.discard(name)
+                self._record(OWNED, name, "info", f"recovered: {detail}")
+                try:
+                    await self.alerter.resolve(name, detail)
+                except Exception as exc:  # a failing alert channel must not block supervision
+                    self._record(OWNED, name, "error", f"resolve failed: {type(exc).__name__}")
+        await self._send(name, alerts)
+        return TargetOutcome(name, True, detail, self._failures.get(name, 0))
+
+    async def _owned_launch(
+        self, target: TargetPolicy, spec: LaunchSpec, alerts: list[str], unread: str | None
+    ) -> TargetOutcome:
+        """Start the process, when the breaker and the freeze allow it."""
+        assert self.owned is not None and target.breaker is not None
+        name = target.name
+        restart = name in self._crashed
+        failures = self._failures.get(name, 0)
+        fault = await self._breaker_fault(target)
+        if fault is None and unread is not None:
+            fault = f"nothing is started: the recorded clean exits cannot be read ({unread})"
+        if fault is not None:
+            detail = f"{spec.program} is not running; {fault}"
+            if name not in self._blocked:
+                # One alert for both: what happened, and why nothing is started.
+                await self._block(OWNED, name, "; ".join([*alerts, detail]))
+            action = ActionOutcome("start", ActionStatus.withheld, fault)
+            return TargetOutcome(name, False, detail, failures, action)
+        self._blocked.discard(name)
+
+        blocked: ActionOutcome | None = None
+        if restart:
+            breaker, blocked = await self._check_breaker(OWNED, target, "start")
+        else:
+            # A first or requested start is not counted, but a tripped breaker holds.
+            breaker = await asyncio.to_thread(self.breaker_store.load, name)
+            if breaker.tripped:
+                blocked = ActionOutcome("start", ActionStatus.tripped, breaker.detail)
+        if blocked is not None:
+            detail = f"{spec.program} is not running"
+            if blocked.status is ActionStatus.tripped:
+                self._crashed.discard(name)  # after a reset it starts afresh
+                detail = f"{detail}: {breaker.detail}"
+                if name not in self._open_alerts:
+                    alerts.append(f"restart breaker tripped: {breaker.detail}")
+                self._open_alerts.add(name)
+            else:
+                detail = f"{detail}: waiting for the backoff before a restart"
+            await self._send(name, alerts)
+            return TargetOutcome(name, False, detail, failures, blocked)
+
+        if self.policy.frozen:
+            detail = f"{spec.program} is not running and the action freeze is on"
+            if name not in self._frozen_reported:
+                self._frozen_reported.add(name)
+                self._record(OWNED, name, "remediation", f"frozen: did not start {spec.program}")
+            if name not in self._open_alerts:
+                self._open_alerts.add(name)
+                alerts.append(detail)
+            await self._send(name, alerts)
+            action = ActionOutcome("start", ActionStatus.frozen)
+            return TargetOutcome(name, False, detail, failures, action)
+        self._frozen_reported.discard(name)
+
+        counted = None
+        if restart:
+            # Counted before the start: if the store fails in between, the restart
+            # is on record and the breaker still trips.
+            counted = self.clock()
+            breaker.prune(target.breaker, counted)
+            breaker.restarts.append(counted)
+            unsaved = await self._save_breaker(OWNED, name, breaker, f"{spec.program} not started")
+            if unsaved is not None:
+                await self._send(name, alerts)
+                detail = f"{spec.program} is not running; {unsaved}"
+                action = ActionOutcome("start", ActionStatus.withheld, unsaved)
+                return TargetOutcome(name, False, detail, failures, action)
+        result = await self.owned.start(name, spec, tag=target)
+        self._crashed.discard(name)
+        child = result.child
+        if child is None:
+            if self.owned.closed:  # not run at all, so not a restart to count
+                if counted is not None:
+                    await self._release_restart(OWNED, name, counted)
+                return TargetOutcome(name, True, "supervision is ending")
+            # A start that failed stays counted: it is a crash, and taking it back
+            # would let a command that cannot start be retried without end.
+            how = f"could not start {spec.program}: {result.error}"
+            alerts += self._owned_crash(name, how)
+            await self._send(name, alerts)
+            action = ActionOutcome("start", ActionStatus.failed, result.error)
+            return TargetOutcome(name, False, how, self._failures[name], action)
+        child.started_at = self.clock()
+        verb = "restarted" if restart else "started"
+        done = f"{verb} {child.describe()}{spec.env_note()}"
+        self._record(OWNED, name, "remediation", done)
+        await self._send(name, alerts)
+        applied = ActionOutcome("start", ActionStatus.applied, done) if restart else None
+        return TargetOutcome(name, True, f"{child.describe()} running", failures, applied)
 
     async def persist(self, store_engine: object) -> None:
         """Flush collected events to the store, then clear them.

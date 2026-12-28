@@ -83,7 +83,8 @@ class BreakerSpec(BaseModel):
 
 class TargetPolicy(BaseModel):
     name: str
-    provider: str = "local"  # "local" or "ssh:[user@]host[:port]"
+    # "local", "owned", "ssh:[user@]host[:port]" or "k8s:[context][/namespace]"
+    provider: str = "local"
     probe: ProbeSpec
     remediations: list[RemediationSpec] = Field(default_factory=list)
     breaker: BreakerSpec | None = None
@@ -110,6 +111,7 @@ class TargetPolicy(BaseModel):
         from spero.remediations import build_remediation
 
         probe = build_probe(self.probe)  # raises on unknown type / bad params
+        self._validate_owned()
         if self.unready_grace_s and not probe.reads_readiness:
             raise ValueError(
                 f"target {self.name!r} sets unready_grace_s, which probe {self.probe.type!r} "
@@ -136,6 +138,27 @@ class TargetPolicy(BaseModel):
                 )
             last = spec.max_attempts
         return self
+
+    def _validate_owned(self) -> None:
+        """An owned process is its own provider, probe and remediation, and it is
+        restarted at once, so it has to be bounded."""
+        owned = self.provider == "owned"
+        if owned != (self.probe.type == "owned-process"):
+            raise ValueError(
+                f"target {self.name!r}: provider 'owned' and probe 'owned-process' go together"
+            )
+        if not owned:
+            return
+        if self.remediations:
+            raise ValueError(
+                f"target {self.name!r}: an owned process takes no remediations, "
+                "restarting it is what the target means"
+            )
+        if self.breaker is None:
+            raise ValueError(
+                f"target {self.name!r}: an owned process needs a breaker, "
+                "so that restarts cannot loop without end"
+            )
 
 
 class Policy(BaseModel):

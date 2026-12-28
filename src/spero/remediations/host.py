@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from typing import ClassVar
 
 from spero.providers.base import Provider
+from spero.providers.command import check_env_params
 from spero.remediations.base import Remediation, RemediationResult
 
 
@@ -63,16 +64,8 @@ class RespawnProcess(Remediation):
         env: Mapping[str, str] | None = None,
         env_replace: bool = False,
     ) -> None:
-        if env is not None and (
-            not isinstance(env, Mapping)
-            or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items())
-        ):
-            # TypeError so build_remediation reports it as bad params at policy load.
-            raise TypeError("env must be a mapping of strings to strings")
-        if not isinstance(env_replace, bool):
-            raise TypeError("env_replace must be a boolean")
-        if env_replace and env is None:
-            raise TypeError("env_replace needs env (the variables to start with)")
+        # TypeError so build_remediation reports it as bad params at policy load.
+        check_env_params(env, env_replace)
         self.start = start
         self.user = user
         self.env = dict(env) if env is not None else None
