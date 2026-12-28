@@ -216,6 +216,10 @@ class Supervisor:
             raise KeyError(name)
         return target
 
+    def dropped_events(self) -> int:
+        """Events lost to the engine's memory limit since the start."""
+        return self.engine.dropped
+
     def events(self, limit: int = 50) -> list[dict[str, str]]:
         """Recent events, newest last. From the store if persisting, else in-memory."""
         from sqlalchemy import Engine as SAEngine

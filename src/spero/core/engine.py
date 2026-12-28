@@ -65,6 +65,10 @@ logger = logging.getLogger(__name__)
 Approver = Callable[[TargetPolicy, RemediationSpec], Awaitable[bool]]
 ProviderFactory = Callable[[str], Provider]
 
+# How many events are kept in memory until a store takes them. The oldest are
+# dropped first, about 1 KB each.
+MAX_EVENTS = 10_000
+
 
 async def deny_all(target: TargetPolicy, spec: RemediationSpec) -> bool:
     """Default approver for unattended runs: gated actions wait for a human."""
@@ -173,6 +177,13 @@ class Engine:
         self._blocked: set[str] = set()
         self._persist_failing = False
         self._events: list[Event] = []
+        # Events recorded, and lost to the limit, since the start.
+        self._recorded = 0
+        self._dropped = 0
+        # The total lost at which the log next says so.
+        self._warn_dropped_at = 1
+        # The total lost when the store last began to fail.
+        self._dropped_before_failure = 0
         self._lock = asyncio.Lock()
         self._persist_lock = asyncio.Lock()
 
@@ -180,11 +191,41 @@ class Engine:
     def events(self) -> list[Event]:
         return list(self._events)
 
+    @property
+    def dropped(self) -> int:
+        """Events lost to the memory limit since the start."""
+        return self._dropped
+
+    def events_since(self, seen: int) -> tuple[list[Event], int]:
+        """The events kept among those recorded after the first ``seen``, and the total.
+
+        A reader passes the total back the next time. The length of ``events``
+        cannot serve as its cursor: it stops changing once the limit is reached.
+        """
+        new = min(self._recorded - seen, len(self._events))
+        return self._events[len(self._events) - new :], self._recorded
+
     def failures(self, target: str) -> int:
         return self._failures.get(target, 0)
 
     def _record(self, node: str, target: str, kind: str, detail: str) -> None:
         self._events.append(Event(node=node, target=target, kind=kind, detail=detail))
+        self._recorded += 1
+        self._enforce_limit()
+
+    def _enforce_limit(self) -> None:
+        """Drop the oldest events over the limit, and say so now and then."""
+        excess = len(self._events) - MAX_EVENTS
+        if excess <= 0:
+            return
+        del self._events[:excess]
+        self._dropped += excess
+        if self._dropped >= self._warn_dropped_at:
+            logger.warning(
+                "too many events in memory: dropping the oldest, %d lost since the start",
+                self._dropped,
+            )
+            self._warn_dropped_at = self._dropped + MAX_EVENTS
 
     async def stop_target(self, name: str, reason: str = "") -> bool:
         """Stop supervising ``name`` on request. Returns False if already stopped.
@@ -808,8 +849,8 @@ class Engine:
     async def persist(self, store_engine: object) -> None:
         """Flush collected events to the store, then clear them.
 
-        A store that cannot be written never stops supervision: the events are kept
-        for the next flush.
+        A store that cannot be written never stops supervision: the newest
+        ``MAX_EVENTS`` events are kept for the next flush.
 
         Lock-guarded so concurrent ticks can't race the batch swap, and the
         (blocking) DB write runs in a worker thread so it never stalls the event
@@ -823,6 +864,7 @@ class Engine:
             if not self._events:
                 return
             batch, self._events = self._events, []
+            dropped_before = self._dropped
 
             def _write() -> None:
                 with session_scope(store_engine) as session:
@@ -833,12 +875,21 @@ class Engine:
             except Exception as exc:
                 self._events[:0] = batch  # in-place prepend preserves order
                 if not self._persist_failing:
+                    self._dropped_before_failure = dropped_before
                     logger.warning(
-                        "cannot store events (%s): kept in memory until the store can be written",
+                        "cannot store events (%s): the newest %d are kept in memory until "
+                        "the store can be written",
                         error_reason(exc),
+                        MAX_EVENTS,
                     )
                 self._persist_failing = True
+                self._enforce_limit()  # events were recorded during the write
             else:
+                if self._persist_failing:
+                    logger.warning(
+                        "events can be stored again: %d lost meanwhile",
+                        self._dropped - self._dropped_before_failure,
+                    )
                 self._persist_failing = False
 
 

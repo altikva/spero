@@ -278,6 +278,14 @@ cannot be counted would let the breaker never trip. It is still probed, the acti
 shows as `withheld`, one alert says why, and remediation resumes once the store can
 be written. Targets without a breaker are remediated as usual.
 
+Events that no store has taken stay in memory: those of `serve` and `agent`, which
+store none, those of `top` and `watch` run without a store, and those waiting for a
+store that cannot be written. At most 10,000 are kept and the oldest are dropped
+first. The log warns at the first one dropped and again for every further 10,000,
+with the total lost since the start. `GET /events` gives that total as `dropped`,
+and when a store that failed can be written again, one line says how many events
+were lost meanwhile.
+
 ## Kubernetes deployment
 
 Run spero in-cluster with the Kustomize manifests in `deploy/k8s/`: a supervise-only

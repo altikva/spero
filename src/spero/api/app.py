@@ -97,7 +97,7 @@ def create_app(settings: Settings | None = None, supervisor: Supervisor | None =
     def events(limit: int = 50) -> dict[str, object]:
         if supervisor is None:
             raise HTTPException(503, "not supervising; run `spero serve`")
-        return {"events": supervisor.events(limit)}
+        return {"events": supervisor.events(limit), "dropped": supervisor.dropped_events()}
 
     @app.get("/objects/{name}", dependencies=[auth])
     async def object_yaml(name: str) -> dict[str, str]:
