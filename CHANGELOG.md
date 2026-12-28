@@ -47,6 +47,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Events lost without a trace**: cancelling a flush of events to the store, as a
   refresh of `spero top --store` does during a slow write, lost the batch if the
   write then failed. The write now goes on, and the batch is stored or kept.
+- **Empty event panel in `spero top --store`**: the events were stored before the
+  panel read them, so a store that could be written showed none.
 
 ## [0.6.1] - 2026-12-28
 

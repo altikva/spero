@@ -203,8 +203,6 @@ class SperoTopApp(App[None]):
             for o in outcomes
             if o.stopped or (o.action is not None and o.action.status is ActionStatus.applied)
         }
-        if self.store_engine is not None:
-            await self.engine.persist(self.store_engine)
 
         table = self.query_one("#targets", DataTable)
         for o in outcomes:
@@ -228,6 +226,10 @@ class SperoTopApp(App[None]):
 
         self._drain_events()
         self._update_status()
+        # Last: storing the events empties the list they are shown from, and a
+        # slow store must not hold back the screen.
+        if self.store_engine is not None:
+            await self.engine.persist(self.store_engine)
 
     def _drain_events(self) -> None:
         log = self.query_one("#events", RichLog)
