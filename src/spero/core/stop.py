@@ -13,6 +13,9 @@ the engine neither probes it nor remediates it nor alerts on it, so stopping a
 process for maintenance is not mistaken for a crash. ``policy.frozen`` still
 freezes every action; this is the per-target switch.
 
+The store also remembers the owned processes that exited cleanly: like a stopped
+target, one is left alone until ``spero start``.
+
 The state goes through a :class:`StopStore`, so a stop survives a restart of the
 daemon when the store is persistent.
 """
@@ -42,7 +45,18 @@ class StopStore(Protocol):
         ...
 
     def start(self, target: str) -> bool:
-        """Resume ``target``. Returns False if it was not stopped."""
+        """Resume ``target``, forgetting a clean exit too.
+
+        Returns False if it was neither stopped nor exited.
+        """
+        ...
+
+    def record_clean_exit(self, target: str, exited_at: float) -> None:
+        """Remember that the process of ``target`` exited with code 0."""
+        ...
+
+    def clean_exit(self, target: str) -> float | None:
+        """When ``target`` exited cleanly, or None if it did not."""
         ...
 
     def all(self) -> dict[str, StopState]:
@@ -55,6 +69,7 @@ class MemoryStopStore:
 
     def __init__(self) -> None:
         self._states: dict[str, StopState] = {}
+        self._exits: dict[str, float] = {}
 
     def get(self, target: str) -> StopState | None:
         return self._states.get(target)
@@ -66,7 +81,15 @@ class MemoryStopStore:
         return True
 
     def start(self, target: str) -> bool:
-        return self._states.pop(target, None) is not None
+        stopped = self._states.pop(target, None) is not None
+        exited = self._exits.pop(target, None) is not None
+        return stopped or exited
+
+    def record_clean_exit(self, target: str, exited_at: float) -> None:
+        self._exits[target] = exited_at
+
+    def clean_exit(self, target: str) -> float | None:
+        return self._exits.get(target)
 
     def all(self) -> dict[str, StopState]:
         return dict(self._states)

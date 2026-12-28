@@ -81,6 +81,8 @@ def _render_top(
             continue
         if o.stopped:
             health = "[yellow]stopped[/]"
+        elif o.unsupervised:
+            health = "[dim]not supervised[/]"
         else:
             health = "[green]healthy[/]" if o.healthy else "[red]DOWN[/]"
         action = ""
@@ -122,6 +124,8 @@ def _render_remote(status: dict, events: list[dict], server_version: str = "") -
         healthy = t.get("healthy")
         if t.get("stopped"):
             health = "[yellow]stopped[/]"
+        elif t.get("supervised") is False:
+            health = "[dim]not supervised[/]"
         elif healthy is None:
             health = "[dim]...[/]"
         else:

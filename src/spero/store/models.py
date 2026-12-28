@@ -71,3 +71,12 @@ class StopRow(Base):
     target: Mapped[str] = mapped_column(String(255), primary_key=True)
     stopped_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     reason: Mapped[str] = mapped_column(Text, default="")
+
+
+class CleanExitRow(Base):
+    """An owned process that exited with code 0 and waits for ``spero start``."""
+
+    __tablename__ = "clean_exit"
+
+    target: Mapped[str] = mapped_column(String(255), primary_key=True)
+    exited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -24,6 +24,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Kubernetes status; a value above 0 is refused on the others. A failed reading is
   never delayed, and `spero run` ignores the delay.
 
+- **Owned processes**: `provider: owned` with an `owned-process` probe makes
+  `spero watch` start a foreground process and supervise it as its parent. A crash
+  is restarted at once under the target's `breaker`, a clean exit waits for
+  `spero start`, and `spero stop`, shutdown and reload end the whole process group.
+  Other commands report such a target as not supervised. `/status` gains a
+  `supervised` field. The store gains a `clean_exit` table. POSIX only; see the
+  README for the limits.
+
 ### Changed
 
 - `elpio-service` targets now wait 20 s by default. At the default 30 s interval, a

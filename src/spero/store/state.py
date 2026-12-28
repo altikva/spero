@@ -95,10 +95,10 @@ def open_state_store(*, required: bool = False) -> StateStores:
 
 
 def _memory_copy() -> StateStores:
-    """Memory stores holding the stops and breaker states that can still be read.
+    """Memory stores holding the stops, clean exits and breaker states still readable.
 
-    Without this, the fallback would restart a target stopped on purpose, or one
-    whose breaker had tripped.
+    Without this, the fallback would restart a target stopped on purpose, one that
+    exited cleanly, or one whose breaker had tripped.
     """
     stops, breakers = MemoryStopStore(), MemoryBreakerStore()
     url = make_url(settings.database_url)
@@ -111,6 +111,11 @@ def _memory_copy() -> StateStores:
                 stops.stop(target, stop)
         except SQLAlchemyError as exc:
             logger.warning("no recorded stop could be read (%s)", error_reason(exc))
+        try:
+            for target, exited_at in SQLStopStore(engine).clean_exits().items():
+                stops.record_clean_exit(target, exited_at)
+        except SQLAlchemyError as exc:
+            logger.warning("no recorded clean exit could be read (%s)", error_reason(exc))
         try:
             for target, state in SQLBreakerStore(engine).all().items():
                 breakers.save(target, state)

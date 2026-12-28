@@ -41,7 +41,7 @@ Spero is built on four seams so it spans hosts and Kubernetes through one engine
 
 | Seam | Question | Examples |
 |------|----------|----------|
-| **Provider** | where things run | `local`, `ssh:[user@]host[:port]`, `k8s:[context][/namespace]` |
+| **Provider** | where things run | `local`, `ssh:[user@]host[:port]`, `k8s:[context][/namespace]`, `owned` ([Spero is the parent](#owned-processes)) |
 | **Probe** | how you know it is healthy | host: process, systemd, port, disk; k8s: pod, deployment, restart-count, resource-usage, pvc, cert-expiry; serverless: keda-scaledobject, knative-service, elpio-\*; data: http, command, postgres, kafka, trino, clickhouse |
 | **Remediation** | what to do about it | host: restart, respawn, kill, rotate; k8s: rollout-restart, scale, delete-pod, patch-requests, keda-unpause |
 | **Policy** | the declared intent | YAML: target → probe → remediations + autonomy |
@@ -144,6 +144,74 @@ fails to load is reported and the current policy stays in force.
 and rejects an empty file. If a script regenerates the policy, write to a temporary
 file and rename it over the real one: the rename is atomic, a shell redirection is
 not.
+
+## Owned processes
+
+With `provider: owned`, `spero watch` starts the process itself and is told when it
+exits, instead of polling for it and running a start command that has to return.
+Use it for a server that stays in the foreground.
+
+```yaml
+- name: api
+  provider: owned
+  probe:
+    type: owned-process
+    params:
+      start: "/usr/local/bin/api --port 9000"
+      log: /var/log/api.log
+      env: {MODE: production}   # optional, same meaning as on `respawn`
+      env_replace: false        # optional
+      cwd: /srv/api             # optional
+      stop_timeout_s: 10        # optional
+  breaker: {max_restarts: 3, window_s: 60}
+```
+
+`start` is split into arguments, without a shell. The process's output is appended to
+`log`, which is created readable by its owner only and is never rotated. A policy is
+refused if `owned` and `owned-process` do not go together, if such a target has
+`remediations` (restarting is what the target means), or if it has no `breaker`.
+
+- A **crash** (non-zero code or signal) is restarted at once, counted by the breaker,
+  and spaced by its `backoff`. It alerts, and resolves once the new process has stayed
+  up for the probe `interval`. A command that cannot be started counts as a crash.
+- A **clean exit** (code 0) is not restarted. One alert says so and gives the command
+  that starts it again, `spero start <target>`. This holds across a restart of
+  `spero watch`.
+- **`spero stop <target>`** ends the process within about two seconds, from any shell,
+  with no alert; `spero start` starts it again.
+- Once the **breaker** trips, nothing is started until `spero reset <target>`.
+- **`frozen: true`** starts and restarts nothing and leaves a running process alone.
+  A target changed meanwhile takes its new settings when the freeze lifts. A target
+  removed from the policy is stopped, frozen or not.
+- On a **reload**, an unchanged target keeps its process, a removed one is stopped and
+  a changed one is stopped then started with the new settings.
+
+Each process runs in its own session, so Ctrl-C in the terminal does not reach it
+directly. To stop it, Spero sends SIGTERM to its process group, waits up to
+`stop_timeout_s` for the group to be gone, then kills what is left. It does so on
+`spero stop`, on the way out of `spero watch` (all processes at once), and as soon as
+the process ends by itself, so that nothing it started outlives it. A restart waits
+for that cleanup. Spero signals only groups it created.
+
+Events, alerts and logs name the program, the PID, the exit code or signal and the
+environment variable names, never the values or the command line.
+
+Only `spero watch` supervises these targets. `run`, `top`, `serve` and `agent` start
+nothing for them, raise no alert and report them as not supervised. `watch --no-store`
+still opens the [state store](#the-state-store) when the policy has such a target, so
+that `stop`, `start` and `reset` reach it; events are not written.
+
+Limits:
+
+- If `spero watch` is killed with SIGKILL, its processes survive, and the next one
+  starts a second copy. It does not look for or kill the old one.
+- A descendant that moves to its own session leaves the group and is not stopped.
+- A program that forks into the background and exits is taken to have ended, and what
+  it left in its group is stopped. Run it in the foreground.
+- POSIX only.
+- Under systemd, set `KillMode=mixed` so that Spero stops its processes itself, keep
+  `TimeoutStopSec` above `stop_timeout_s`, and make the log directory writable
+  (`ReadWritePaths`).
 
 ## Alerting
 
