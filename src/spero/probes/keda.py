@@ -40,6 +40,7 @@ class KedaScaledObjectProbe(Probe):
     """
 
     type: ClassVar[str] = "keda-scaledobject"
+    reads_readiness: ClassVar[bool] = True
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -57,9 +58,9 @@ class KedaScaledObjectProbe(Probe):
             return ProbeResult(False, f"could not parse kubectl json: {exc}")
         ready = _condition(conditions, "Ready")
         if ready != "True":
-            return ProbeResult(False, f"{self.name}: ScaledObject not Ready (Ready={ready})")
+            return ProbeResult.read(False, f"{self.name}: ScaledObject not Ready (Ready={ready})")
         if _condition(conditions, "Paused") == "True":
-            return ProbeResult(False, f"{self.name}: autoscaling paused")
+            return ProbeResult.read(False, f"{self.name}: autoscaling paused")
         active = _condition(conditions, "Active")
         scale_state = "active" if active == "True" else "scaled-to-zero (idle)"
         return ProbeResult(True, f"{self.name}: Ready, {scale_state}")

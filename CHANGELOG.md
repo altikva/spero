@@ -16,6 +16,20 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Delay before acting on a not-ready target**: an optional per-target
+  `unready_grace_s`. No alert and no remediation until the target has read as not
+  ready for that long without interruption. Accepted on the probes that read a
+  Kubernetes status; a value above 0 is refused on the others. A failed reading is
+  never delayed, and `spero run` ignores the delay.
+
+### Changed
+
+- `elpio-service` targets now wait 20 s by default. At the default 30 s interval, a
+  real outage alerts at the second reading, 30 s later than before. Set
+  `unready_grace_s: 0` to alert at once.
+
 ## [0.6.0] - 2026-12-28
 
 ### Added

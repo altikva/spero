@@ -229,6 +229,7 @@ async def _run_once(policy_obj: object, *, ai_approve: bool, store: bool) -> Non
         alerter=make_alerter(settings),
         breaker_store=SQLBreakerStore(store_engine) if store_engine is not None else None,
         stop_store=SQLStopStore(store_engine) if store_engine is not None else None,
+        delay_unready=False,
     )
     outcomes = await engine.run_cycle()
     _render_outcomes(outcomes)
