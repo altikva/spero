@@ -34,6 +34,7 @@ from spero import __version__
 from spero.core.engine import ActionStatus, Engine
 from spero.core.models import Policy, RemediationSpec, TargetPolicy
 from spero.store.breaker import SQLBreakerStore
+from spero.store.state import open_state_store
 from spero.store.stop import SQLStopStore
 from spero.ui import BANNER as _BANNER
 from spero.ui import COLUMNS as _COLUMNS
@@ -145,13 +146,15 @@ class SperoTopApp(App[None]):
         super().__init__()
         self.policy = policy
         self.interval = interval
-        db = _make_store_engine()  # stops and breaker state live here, --store or not
+        # Stops and breaker state live in the store, --store or not. Asking for
+        # --store makes the store mandatory.
+        db = _make_store_engine() if store else open_state_store()
         self.engine = Engine(
             policy,
             approver=self._approve,
             approver_name="human",
-            stop_store=SQLStopStore(db),
-            breaker_store=SQLBreakerStore(db),
+            stop_store=SQLStopStore(db) if db is not None else None,
+            breaker_store=SQLBreakerStore(db) if db is not None else None,
         )
         self.store_engine = db if store else None
         self.paused = False
