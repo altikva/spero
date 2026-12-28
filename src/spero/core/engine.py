@@ -45,6 +45,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
 
+from sqlalchemy import Engine as SAEngine
+
 from spero.alerting.base import Alerter, NullAlerter
 from spero.core.breaker import BreakerState, BreakerStore, MemoryBreakerStore
 from spero.core.models import Autonomy, Policy, RemediationSpec, TargetPolicy
@@ -186,6 +188,12 @@ class Engine:
         self._dropped_before_failure = 0
         self._lock = asyncio.Lock()
         self._persist_lock = asyncio.Lock()
+        # Flushes under way, held here because the loop keeps only a weak
+        # reference; the one still waiting for the lock; and how many events had
+        # been recorded when a flush was last asked for.
+        self._flushes: set[asyncio.Task[None]] = set()
+        self._queued_flush: asyncio.Task[None] | None = None
+        self._flush_upto = 0
 
     @property
     def events(self) -> list[Event]:
@@ -847,23 +855,39 @@ class Engine:
         return TargetOutcome(name, True, f"{child.describe()} running", failures, applied)
 
     async def persist(self, store_engine: object) -> None:
-        """Flush collected events to the store, then clear them.
+        """Flush the events recorded so far to the store, then clear them.
 
         A store that cannot be written never stops supervision: the newest
         ``MAX_EVENTS`` events are kept for the next flush.
+
+        The write runs in a task of the engine, so cancelling the caller does not
+        interrupt it: the batch is still stored, or put back. Callers that arrive
+        while a write is under way share the one flush that follows it.
+        """
+        if not isinstance(store_engine, SAEngine):
+            return
+        self._flush_upto = self._recorded
+        flush = self._queued_flush
+        if flush is None or flush.done():
+            flush = self._queued_flush = asyncio.create_task(self._flush(store_engine))
+            self._flushes.add(flush)
+            flush.add_done_callback(self._flushes.discard)
+        await asyncio.shield(flush)
+
+    async def _flush(self, store_engine: SAEngine) -> None:
+        """Write one batch of events, or put it back.
 
         Lock-guarded so concurrent ticks can't race the batch swap, and the
         (blocking) DB write runs in a worker thread so it never stalls the event
         loop -- the rest of the fleet keeps probing while one persist commits.
         """
-        from sqlalchemy import Engine as SAEngine
-
-        if not isinstance(store_engine, SAEngine):
-            return
         async with self._persist_lock:
-            if not self._events:
+            self._queued_flush = None
+            # Events recorded since the flush was asked for stay for the next one.
+            take = len(self._events) - (self._recorded - self._flush_upto)
+            if take <= 0:
                 return
-            batch, self._events = self._events, []
+            batch, self._events = self._events[:take], self._events[take:]
             dropped_before = self._dropped
 
             def _write() -> None:
