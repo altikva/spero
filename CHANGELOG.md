@@ -44,6 +44,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Policy load errors** no longer quote the input, which could put `env` values or a
   command line in the log or in the owner's HTTP answer.
+- **Events lost without a trace**: cancelling a flush of events to the store, as a
+  refresh of `spero top --store` does during a slow write, lost the batch if the
+  write then failed. The write now goes on, and the batch is stored or kept.
 
 ## [0.6.1] - 2026-12-28
 

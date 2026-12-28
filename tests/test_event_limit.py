@@ -4,15 +4,17 @@
 # __copyright__ = "Copyright 2026 ALTIKVA."
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
-# Description: Tests for the limit on the events kept in memory: what is dropped,
-#              what the log and the API say about it, and what `spero top` shows.
+# Description: Tests for the events kept in memory: the limit, what the log and the
+#              API say about it, cancelled writes and what `spero top` shows.
 
-"""Tests for the limit on the events kept in memory."""
+"""Tests for the events kept in memory."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import partial
@@ -235,3 +237,82 @@ async def test_top_still_shows_new_events_at_the_limit(
             app._drain_events()
             await pilot.pause()
             assert shown() == [str(i) for i in range(last - limit + 1, last + 1)]
+
+
+@contextmanager
+def _held(db: SAEngine, *, fail: bool) -> Iterator[tuple[threading.Event, threading.Event]]:
+    """Hold the first insert until released, then let it through or fail it."""
+    started, release = threading.Event(), threading.Event()
+
+    def hold(conn, cursor, statement, parameters, context, executemany) -> None:  # type: ignore[no-untyped-def]
+        if statement.startswith("INSERT") and not started.is_set():
+            started.set()
+            release.wait(5)
+            if fail:
+                raise sqlite3.OperationalError("database is locked")
+
+    event.listen(db, "before_cursor_execute", hold)
+    try:
+        yield started, release
+    finally:
+        release.set()
+        event.remove(db, "before_cursor_execute", hold)
+
+
+async def _cancelled_during_the_write(
+    engine: Engine, db: SAEngine, started: threading.Event
+) -> None:
+    caller = asyncio.create_task(engine.persist(db))
+    assert await asyncio.to_thread(started.wait, 5)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+
+
+async def test_a_cancelled_persist_whose_write_fails_keeps_the_batch(
+    limit: int, db: SAEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = _engine()
+    _record(engine, 1, 8)
+    with _held(db, fail=True) as (started, release):
+        await _cancelled_during_the_write(engine, db, started)
+        _record(engine, 9, 13)
+        release.set()
+        await asyncio.gather(*engine._flushes)
+    assert _kept(engine) == list(range(4, 14))
+    assert engine.dropped == 3
+    assert any("cannot store events" in r.getMessage() for r in caplog.records)
+    await engine.persist(db)
+    assert _stored(db) == list(range(4, 14))
+    assert _losses(caplog)[-1] == "events can be stored again: 3 lost meanwhile"
+
+
+async def test_a_cancelled_persist_whose_write_succeeds_stores_the_batch_once(
+    db: SAEngine,
+) -> None:
+    engine = _engine()
+    _record(engine, 1, 3)
+    with _held(db, fail=False) as (started, release):
+        await _cancelled_during_the_write(engine, db, started)
+        release.set()
+        await engine.persist(db)
+    assert _stored(db) == [1, 2, 3]
+    assert engine.events == []
+
+
+async def test_callers_of_a_slow_store_share_the_next_flush(db: SAEngine) -> None:
+    engine = _engine()
+    _record(engine, 1, 3)
+    with _held(db, fail=False) as (started, release):
+        await _cancelled_during_the_write(engine, db, started)
+        for i in range(4, 9):
+            _record(engine, i, i)
+            caller = asyncio.create_task(engine.persist(db))
+            await asyncio.sleep(0)
+            caller.cancel()
+        assert len(engine._flushes) == 2  # the write, and one waiting for it
+        _record(engine, 9, 9)  # after the last one asked
+        release.set()
+        await asyncio.gather(*engine._flushes)
+    assert _stored(db) == list(range(1, 9))
+    assert _kept(engine) == [9]
