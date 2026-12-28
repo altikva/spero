@@ -182,6 +182,25 @@ second reading, 30 s later than with `unready_grace_s: 0`.
   a single check cannot wait, so it alerts at the first reading.
 - The delay is kept in memory and starts again when the process restarts.
 
+## The state store
+
+Requested stops and crash-loop breaker states live in the store
+(`SPERO_DATABASE_URL`, `sqlite:///spero.db` by default). `run`, `watch`, `top` and
+`serve` check that it can be written when they open it, and leave nothing in it.
+
+- `run` and `watch` (unless `--no-store`), `top --store`, and `serve` or `top` given a
+  `SPERO_DATABASE_URL` of their own, refuse to start on a store they cannot write.
+- `serve` and `top` on the default location warn and keep the state in memory,
+  starting from the stops and breaker states they can still read. Changes made
+  there are lost on exit, and other commands do not see them.
+- `status`, `ask`, `diagnose` and `forecast` only read.
+
+A store can also fail while spero runs (full disk, permissions, a remount, a locked
+database). A target with a `breaker` is then not remediated, because a restart that
+cannot be counted would let the breaker never trip. It is still probed, the action
+shows as `withheld`, one alert says why, and remediation resumes once the store can
+be written. Targets without a breaker are remediated as usual.
+
 ## Kubernetes deployment
 
 Run spero in-cluster with the Kustomize manifests in `deploy/k8s/`: a supervise-only

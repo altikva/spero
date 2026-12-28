@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import os
 import time
+from collections.abc import Iterator
 
 import questionary
 import typer
@@ -45,7 +46,7 @@ from spero.providers.host import make_provider
 from spero.remediations import build_remediation
 from spero.store import Event, init_db, make_engine, recent_events
 from spero.store.breaker import SQLBreakerStore
-from spero.store.state import open_state_store
+from spero.store.state import StoreUnavailable, open_state_store, open_writable_store
 from spero.store.stop import SQLStopStore
 from spero.ui import BANNER, STATUS_STYLE
 
@@ -213,7 +214,8 @@ def run(
     the configured model decide them.
     """
     p = load_policy(policy)
-    asyncio.run(_run_once(p, ai_approve=ai_approve, store=store))
+    with _refuse_unusable_store():
+        asyncio.run(_run_once(p, ai_approve=ai_approve, store=store))
 
 
 async def _run_once(policy_obj: object, *, ai_approve: bool, store: bool) -> None:
@@ -221,7 +223,7 @@ async def _run_once(policy_obj: object, *, ai_approve: bool, store: bool) -> Non
 
     assert isinstance(policy_obj, Policy)
     approver = AIApprover(_llm()).approve if ai_approve else deny_all
-    store_engine = _store_engine() if store else None
+    store_engine = open_writable_store() if store else None
     engine = Engine(
         policy_obj,
         approver=approver,
@@ -256,15 +258,16 @@ def watch(
     change keep their failure counters and open alerts.
     """
     p = load_policy(policy)
-    asyncio.run(
-        _run_watch(
-            p,
-            ai_approve=ai_approve,
-            store=store,
-            policy_path=policy,
-            reload_on_change=reload_on_change,
+    with _refuse_unusable_store():
+        asyncio.run(
+            _run_watch(
+                p,
+                ai_approve=ai_approve,
+                store=store,
+                policy_path=policy,
+                reload_on_change=reload_on_change,
+            )
         )
-    )
 
 
 async def _run_watch(
@@ -283,7 +286,7 @@ async def _run_watch(
 
     assert isinstance(policy_obj, Policy)
     approver = AIApprover(_llm()).approve if ai_approve else deny_all
-    store_engine = _store_engine() if store else None
+    store_engine = open_writable_store() if store else None
     engine = Engine(
         policy_obj,
         approver=approver,
@@ -410,9 +413,11 @@ def top(
     except ImportError:
         from spero.dashboard import run_top  # rich.Live fallback
 
-        asyncio.run(run_top(p, interval=interval, store=store))
+        with _refuse_unusable_store():
+            asyncio.run(run_top(p, interval=interval, store=store))
         return
-    run_top_app(p, interval=interval, store=store)
+    with _refuse_unusable_store():
+        run_top_app(p, interval=interval, store=store)
 
 
 @app.command()
@@ -531,12 +536,15 @@ def serve(
 
         # store-less: events stay in memory; alert channel from config (Null if unset)
         # Requested stops still go to the store, so `spero stop` and a restart of
-        # the server agree with what the API set.
-        db = open_state_store()
+        # the server agree with what the API set. The breaker stays in memory; if
+        # the store is unusable it starts from the states that can be read.
+        with _refuse_unusable_store():
+            state = open_state_store()
         sup = Supervisor(
             load_policy(policy),
             alerter=make_alerter(settings),
-            stop_store=SQLStopStore(db) if db is not None else None,
+            stop_store=state.stops,
+            breaker_store=state.breakers if state.engine is None else None,
         )
     uvicorn.run(create_app(supervisor=sup), host=host, port=port)
 
@@ -596,6 +604,16 @@ def _llm() -> LLMClient:
         except ImportError:
             console.print("[dim]anthropic not installed; falling back to NullLLM[/]")
     return NullLLM()
+
+
+@contextlib.contextmanager
+def _refuse_unusable_store() -> Iterator[None]:
+    """Turn an unusable state store into one line on stderr and exit code 1."""
+    try:
+        yield
+    except StoreUnavailable as exc:
+        typer.echo(f"spero: {exc}", err=True)
+        raise typer.Exit(1) from None
 
 
 def _store_engine() -> SAEngine:
