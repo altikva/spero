@@ -25,9 +25,18 @@ from spero.probes.base import Probe, ProbeResult
 from spero.providers.base import Provider
 from spero.providers.command import NOT_FOUND_RC
 
+_PGREP_NO_MATCH_RC = 1
+
 
 class ProcessProbe(Probe):
-    """Healthy iff at least one process matches."""
+    """Healthy iff at least one process matches.
+
+    ``pgrep`` exits 1 when nothing matched. Any other failure (missing binary,
+    process list refused, timeout, lost connection) means the processes could not
+    be listed, which is not the same as "not running": the target is reported as
+    failing but not remediable, since a respawn could start a second copy of a
+    process that is alive.
+    """
 
     type: ClassVar[str] = "process"
 
@@ -44,7 +53,15 @@ class ProcessProbe(Probe):
         if r.ok:
             pids = r.stdout.split()
             return ProbeResult(True, f"{len(pids)} process(es) matching {self.pattern!r}")
-        return ProbeResult(False, f"no process matching {self.pattern!r}")
+        if r.returncode == _PGREP_NO_MATCH_RC:
+            return ProbeResult(False, f"no process matching {self.pattern!r}")
+        reason = r.stderr.strip() or f"rc={r.returncode}"
+        return ProbeResult(
+            False,
+            f"could not list processes with pgrep: {reason}",
+            state="unknown",
+            remediable=False,
+        )
 
 
 class SystemdProbe(Probe):
