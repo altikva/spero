@@ -211,12 +211,12 @@ Limits:
 - A program that forks into the background and exits is taken to have ended, and what
   it left in its group is stopped. Run it in the foreground.
 - POSIX only.
-- Not tried under systemd yet. By default systemd sends SIGTERM to every process of the
-  unit, Spero's and yours, at the same time. `KillMode=mixed` should leave the stop to
-  Spero, but also kills outright whatever is left once Spero has exited, including a
-  program started by `respawn`: try it before relying on it. In both cases keep
-  `TimeoutStopSec` above `stop_timeout_s` and make the log directory writable
-  (`ReadWritePaths`).
+- Under systemd, nothing is left behind and every process comes back with the unit, with
+  either `KillMode`. The default sends SIGTERM to the whole unit, so a process can get it
+  twice, from systemd and from Spero. If yours takes a second SIGTERM as an order to quit
+  at once, set `KillMode=mixed`; a program started by `respawn` is then killed without a
+  SIGTERM. In both cases keep `TimeoutStopSec` above `stop_timeout_s` and make the log
+  directory writable (`ReadWritePaths`).
 
 ## Alerting
 
