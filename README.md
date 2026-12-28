@@ -41,7 +41,7 @@ Spero is built on four seams so it spans hosts and Kubernetes through one engine
 
 | Seam | Question | Examples |
 |------|----------|----------|
-| **Provider** | where things run | `local`, `ssh:[user@]host[:port]`, `k8s:[context][/namespace]` |
+| **Provider** | where things run | `local`, `ssh:[user@]host[:port]`, `k8s:[context][/namespace]`, `owned` ([Spero is the parent](#owned-processes)) |
 | **Probe** | how you know it is healthy | host: process, systemd, port, disk; k8s: pod, deployment, restart-count, resource-usage, pvc, cert-expiry; serverless: keda-scaledobject, knative-service, elpio-\*; data: http, command, postgres, kafka, trino, clickhouse |
 | **Remediation** | what to do about it | host: restart, respawn, kill, rotate; k8s: rollout-restart, scale, delete-pod, patch-requests, keda-unpause |
 | **Policy** | the declared intent | YAML: target → probe → remediations + autonomy |
@@ -145,16 +145,117 @@ and rejects an empty file. If a script regenerates the policy, write to a tempor
 file and rename it over the real one: the rename is atomic, a shell redirection is
 not.
 
+## Owned processes
+
+With `provider: owned`, `spero watch` starts the process itself and is told when it
+exits, instead of polling for it and running a start command that has to return.
+Use it for a server that stays in the foreground.
+
+```yaml
+- name: api
+  provider: owned
+  probe:
+    type: owned-process
+    params:
+      start: "/usr/local/bin/api --port 9000"
+      log: /var/log/api.log
+      env: {MODE: production}   # optional, same meaning as on `respawn`
+      env_replace: false        # optional
+      cwd: /srv/api             # optional
+      stop_timeout_s: 10        # optional
+  breaker: {max_restarts: 3, window_s: 60}
+```
+
+`start` is split into arguments, without a shell. The process's output is appended to
+`log`, which is created readable by its owner only and is never rotated. The process
+inherits Spero's whole environment, secrets included (`SPERO_DATABASE_URL`, alert
+channels, API keys); set `env_replace: true` to give it only what `env` lists. A policy is
+refused if `owned` and `owned-process` do not go together, if such a target has
+`remediations` (restarting is what the target means), or if it has no `breaker`.
+
+- A **crash** (non-zero code or signal) is restarted at once, counted by the breaker,
+  and spaced by its `backoff`. It alerts, and resolves once the new process has stayed
+  up for the probe `interval`. A command that cannot be started counts as a crash.
+- A **clean exit** (code 0) is not restarted. One alert says so and gives the command
+  that starts it again, `spero start <target>`. This holds across a restart of
+  `spero watch`.
+- **`spero stop <target>`** ends the process within about two seconds, from any shell,
+  with no alert; `spero start` starts it again.
+- Once the **breaker** trips, nothing is started until `spero reset <target>`.
+- **`frozen: true`** starts and restarts nothing and leaves a running process alone.
+  A target changed meanwhile takes its new settings when the freeze lifts. A target
+  removed from the policy is stopped, frozen or not.
+- On a **reload**, an unchanged target keeps its process, a removed one is stopped and
+  a changed one is stopped then started with the new settings.
+
+Each process runs in its own session, so Ctrl-C in the terminal does not reach it
+directly. To stop it, Spero sends SIGTERM to its process group, waits up to
+`stop_timeout_s` for the group to be gone, then kills what is left. It does so on
+`spero stop`, on the way out of `spero watch` (all processes at once), and as soon as
+the process ends by itself, so that nothing it started outlives it. A restart waits
+for that cleanup. Spero signals only groups it created.
+
+Events, alerts and logs name the program, the PID, the exit code or signal and the
+environment variable names, never the values or the command line.
+
+Only `spero watch` supervises these targets. `run`, `top`, `serve` and `agent` start
+nothing for them, raise no alert and report them as not supervised. `watch --no-store`
+still opens the [state store](#the-state-store) when the policy has such a target, so
+that `stop`, `start` and `reset` reach it; events are not written. If it had none at
+startup, a reload that adds one is refused and the current policy stays in force:
+restart `spero watch`.
+
+Limits:
+
+- If `spero watch` is killed with SIGKILL, its processes survive, and the next one
+  starts a second copy. It does not look for or kill the old one.
+- A descendant that moves to its own session leaves the group and is not stopped.
+- A program that forks into the background and exits is taken to have ended, and what
+  it left in its group is stopped. Run it in the foreground.
+- POSIX only.
+- Under systemd, nothing is left behind and every process comes back with the unit, with
+  either `KillMode`. The default sends SIGTERM to the whole unit, so a process can get it
+  twice, from systemd and from Spero. If yours takes a second SIGTERM as an order to quit
+  at once, set `KillMode=mixed`; a program started by `respawn` is then killed without a
+  SIGTERM. In both cases keep `TimeoutStopSec` above `stop_timeout_s` and make the log
+  directory writable (`ReadWritePaths`).
+
 ## Alerting
 
-Spero fires on first failure and resolves on recovery. `NullAlerter` is the default;
-configure email (SMTP with optional STARTTLS + login), a generic JSON webhook
+Spero fires on first failure, unless a delay applies (below), and resolves on
+recovery. `NullAlerter` is the default; configure email (SMTP with optional STARTTLS + login), a generic JSON webhook
 (`SPERO_ALERT_WEBHOOK_URL`), or Slack (`SPERO_SLACK_WEBHOOK_URL`). The channel is
 used by `run`, `watch`, `serve`, and the dial-home `agent`.
 
-While elpio is being upgraded, an `ElpioService` can report not ready for a few
-seconds although it still answers. A short alert followed by "recovered" is expected
-then; an alert that stays open is a real failure.
+### Waiting before acting on a target that is not ready
+
+```yaml
+targets:
+  - name: orders
+    provider: k8s:/shop
+    probe: {type: elpio-service, params: {name: orders}}
+    unready_grace_s: 20
+```
+
+`unready_grace_s` is the time a target must read as not ready, without interruption,
+before Spero alerts or remediates. It defaults to 20 for `elpio-service` and 0 for
+every other probe; a value you set wins, 0 included. While elpio is being upgraded,
+an `ElpioService` can report not ready for a few seconds although it still answers,
+and the default rides that out.
+
+The cost: at the default 30 s interval, a real `ElpioService` outage alerts at the
+second reading, 30 s later than with `unready_grace_s: 0`.
+
+- During the delay the target shows as unhealthy and each reading is recorded as an
+  event. One healthy reading resets the delay. Remediation attempts are counted only
+  once it has elapsed.
+- A failed reading (command error, unparseable output) is never delayed.
+- A value above 0 is accepted on the `elpio-*`, `knative-service`, `keda-scaledobject`,
+  `pod`, `deployment`, `pvc`, `restart-count` and `cert-expiry` probes, and refused
+  when the policy is loaded on any other, `resource-usage` included.
+- `spero watch`, `top`, `serve` and `agent` apply the delay. `spero run` ignores it:
+  a single check cannot wait, so it alerts at the first reading.
+- The delay is kept in memory and starts again when the process restarts.
 
 ## The state store
 
@@ -164,6 +265,10 @@ Requested stops and crash-loop breaker states live in the store
 
 - `run` and `watch` (unless `--no-store`), `top --store`, and `serve` or `top` given a
   `SPERO_DATABASE_URL` of their own, refuse to start on a store they cannot write.
+- `--no-store` keeps the restart count of a `breaker` in memory only. `spero run`
+  starts from zero each time, so a scheduled `spero run --no-store` never reaches the
+  limit. Do not combine it with a `breaker`. The exception is `watch` with an
+  [`owned`](#owned-processes) target in the policy at startup: it still opens the store.
 - `serve` and `top` on the default location warn and keep the state in memory,
   starting from the stops and breaker states they can still read. Changes made
   there are lost on exit, and other commands do not see them.
@@ -174,6 +279,19 @@ database). A target with a `breaker` is then not remediated, because a restart t
 cannot be counted would let the breaker never trip. It is still probed, the action
 shows as `withheld`, one alert says why, and remediation resumes once the store can
 be written. Targets without a breaker are remediated as usual.
+
+Events that no store has taken stay in memory: those of `serve` and `agent`, which
+store none, those of `top` and `watch` run without a store, and those waiting for a
+store that cannot be written. At most 10,000 are kept and the oldest are dropped
+first. The log warns at the first one dropped and again for every further 10,000,
+with the total lost since the start. `GET /events` gives that total as `dropped`,
+and when a store that failed can be written again, one line says how many events
+were lost meanwhile.
+
+When `watch` or `top --store` stops, events still waiting for the store get one last
+try of at most 2 seconds, after the owned processes have ended. If the store does not
+take them, one line in the log says how many are lost. A process killed with SIGKILL
+cannot say anything, and loses them too.
 
 ## Kubernetes deployment
 

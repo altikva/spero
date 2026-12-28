@@ -35,6 +35,7 @@ from spero.probes.kubernetes import (
     PvcProbe,
     RestartCountProbe,
 )
+from spero.probes.owned import OwnedProcessProbe
 from spero.probes.resources import ResourceUsageProbe
 
 PROBES: dict[str, type[Probe]] = {
@@ -61,6 +62,7 @@ PROBES: dict[str, type[Probe]] = {
         KafkaProbe,
         TrinoProbe,
         ClickHouseProbe,
+        OwnedProcessProbe,
     )
 }
 
@@ -91,6 +93,7 @@ __all__ = [
     "KafkaProbe",
     "KedaScaledObjectProbe",
     "KnativeServiceProbe",
+    "OwnedProcessProbe",
     "PodReadyProbe",
     "PortProbe",
     "PostgresProbe",

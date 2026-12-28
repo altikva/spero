@@ -37,12 +37,14 @@ from spero.ai import (
 from spero.ai.llm import LLMClient
 from spero.alerting import make_alerter
 from spero.config import settings
+from spero.core.breaker import BreakerStore
 from spero.core.engine import ActionStatus, Engine, TargetOutcome, deny_all
 from spero.core.models import Autonomy, RemediationSpec, TargetPolicy
 from spero.core.policy import load_policy
-from spero.core.stop import StopState
+from spero.core.stop import StopState, StopStore
 from spero.probes import build_probe
 from spero.providers.host import make_provider
+from spero.providers.owned import OWNED, OwnedProvider
 from spero.remediations import build_remediation
 from spero.store import Event, init_db, make_engine, recent_events
 from spero.store.breaker import SQLBreakerStore
@@ -122,10 +124,14 @@ def status(
     table.add_column("Supervision")
     store_engine = _store_engine()
     breakers = SQLBreakerStore(store_engine) if any(t.breaker for t in p.targets) else None
-    stops = SQLStopStore(store_engine).all()
+    stop_store = SQLStopStore(store_engine)
+    stops = stop_store.all()
     for t in p.targets:
         autonomy = ", ".join(sorted({r.autonomy.value for r in t.remediations})) or "-"
         supervision = "[yellow]stopped[/]" if t.name in stops else "on"
+        if t.provider == OWNED and t.name not in stops:
+            exited = stop_store.clean_exit(t.name) is not None
+            supervision = "[yellow]exited[/]" if exited else "watch only"
         table.add_row(
             t.name, t.provider, t.probe.type, autonomy, _breaker_cell(t, breakers), supervision
         )
@@ -231,11 +237,12 @@ async def _run_once(policy_obj: object, *, ai_approve: bool, store: bool) -> Non
         alerter=make_alerter(settings),
         breaker_store=SQLBreakerStore(store_engine) if store_engine is not None else None,
         stop_store=SQLStopStore(store_engine) if store_engine is not None else None,
+        delay_unready=False,
     )
     outcomes = await engine.run_cycle()
     _render_outcomes(outcomes)
-    if store_engine is not None:
-        await engine.persist(store_engine)
+    await engine.store_last(store_engine, timeout=None)
+    engine.report_lost()
 
 
 @app.command()
@@ -255,6 +262,9 @@ def watch(
 
     Send SIGHUP to reload the policy file without a restart. Targets that did not
     change keep their failure counters and open alerts.
+
+    ``owned`` targets are started here and stopped on exit. No other command
+    starts them.
     """
     p = load_policy(policy)
     with _refuse_unusable_store():
@@ -286,13 +296,23 @@ async def _run_watch(
     assert isinstance(policy_obj, Policy)
     approver = AIApprover(_llm()).approve if ai_approve else deny_all
     store_engine = open_writable_store() if store else None
+    breakers: BreakerStore | None = None
+    stops: StopStore | None = None
+    if store_engine is not None:
+        breakers, stops = SQLBreakerStore(store_engine), SQLStopStore(store_engine)
+    elif any(t.provider == OWNED for t in policy_obj.targets):
+        # An owned process is stopped, started and reset from other commands, which
+        # only reach this one through the store: open it even without events.
+        state = open_state_store()
+        breakers, stops = state.breakers, state.stops
     engine = Engine(
         policy_obj,
         approver=approver,
         approver_name="ai" if ai_approve else "human",
         alerter=make_alerter(settings),
-        breaker_store=SQLBreakerStore(store_engine) if store_engine is not None else None,
-        stop_store=SQLStopStore(store_engine) if store_engine is not None else None,
+        breaker_store=breakers,
+        stop_store=stops,
+        owned=OwnedProvider(),
     )
 
     stop = asyncio.Event()
@@ -306,7 +326,18 @@ async def _run_watch(
     reloader = None
     reload_now = asyncio.Event()
     if policy_path is not None:
-        reloader = PolicyReloader(policy_path, on_change=reload_on_change)
+        # Without a store at startup, stops and breaker restarts stay in memory,
+        # out of reach of the commands an owned target is driven with. Opening one
+        # now would mean carrying that state over, so such a reload is refused.
+        def _refuse(new: Policy) -> str | None:
+            if stops is None and any(t.provider == OWNED for t in new.targets):
+                return (
+                    "owned targets need the state store, which --no-store did not open "
+                    "at startup: restart `spero watch` to supervise them"
+                )
+            return None
+
+        reloader = PolicyReloader(policy_path, on_change=reload_on_change, refuse=_refuse)
         # No SIGHUP on Windows: the file watch is the only reload path there.
         with contextlib.suppress(NotImplementedError, AttributeError, ValueError):
             loop.add_signal_handler(signal.SIGHUP, reload_now.set)
@@ -360,6 +391,9 @@ def _log_outcome(outcome: TargetOutcome) -> None:
     if outcome.healthy and not (action and action.status in noteworthy):
         return
     when = _now()
+    if outcome.healthy and action and action.remediation == "start":
+        console.print(f"[dim]{when}[/] [green]{outcome.target} ok[/]: {action.detail}")
+        return
     if not outcome.healthy:
         suffix = ""
         if action:
@@ -478,6 +512,9 @@ def heal(
     if p.frozen:
         console.print("[yellow]action freeze is ON - refusing to heal[/]")
         raise typer.Exit(1)
+    if tp.provider == OWNED:
+        console.print(f"[dim]{tp.name}: an owned process is only supervised by `spero watch`[/]")
+        return
     asyncio.run(_heal_target(tp, assume_yes=yes))
 
 
@@ -650,6 +687,8 @@ def _render_outcomes(outcomes: list[TargetOutcome]) -> None:
     for o in sorted(outcomes, key=lambda x: x.target):
         if o.stopped:
             health = "[yellow]stopped[/]"
+        elif o.unsupervised:
+            health = "[dim]not supervised[/]"
         else:
             health = "[green]ok[/]" if o.healthy else "[red]down[/]"
         if o.action is None:

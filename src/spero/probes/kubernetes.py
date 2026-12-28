@@ -28,6 +28,7 @@ class PodReadyProbe(Probe):
     """Healthy iff at least ``min_ready`` pods matching ``selector`` are Ready."""
 
     type: ClassVar[str] = "pod"
+    reads_readiness: ClassVar[bool] = True
 
     def __init__(self, selector: str, min_ready: int = 1) -> None:
         if int(min_ready) < 1:
@@ -51,13 +52,14 @@ class PodReadyProbe(Probe):
             return ProbeResult(False, f"could not parse kubectl json: {exc}")
         ready = sum(1 for pod in items if _pod_ready(pod))
         healthy = ready >= self.min_ready
-        return ProbeResult(healthy, f"{ready}/{self.min_ready} ready for {self.selector!r}")
+        return ProbeResult.read(healthy, f"{ready}/{self.min_ready} ready for {self.selector!r}")
 
 
 class DeploymentProbe(Probe):
     """Healthy iff the deployment's available replicas meet its desired count."""
 
     type: ClassVar[str] = "deployment"
+    reads_readiness: ClassVar[bool] = True
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -80,7 +82,9 @@ class DeploymentProbe(Probe):
         available = int(data.get("status", {}).get("availableReplicas", 0) or 0)
         if desired == 0:  # intentionally scaled to zero: nothing wanted, nothing missing
             return ProbeResult(True, f"{self.name}: scaled to 0 (no replicas desired)")
-        return ProbeResult(available >= desired, f"{self.name}: {available}/{desired} available")
+        return ProbeResult.read(
+            available >= desired, f"{self.name}: {available}/{desired} available"
+        )
 
 
 class PvcProbe(Probe):
@@ -95,6 +99,7 @@ class PvcProbe(Probe):
     """
 
     type: ClassVar[str] = "pvc"
+    reads_readiness: ClassVar[bool] = True
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -116,7 +121,7 @@ class PvcProbe(Probe):
         cap = status.get("capacity")
         if isinstance(cap, dict) and cap.get("storage"):
             capacity = f", capacity {cap['storage']}"
-        return ProbeResult(phase == "Bound", f"{self.name}: {phase}{capacity}")
+        return ProbeResult.read(phase == "Bound", f"{self.name}: {phase}{capacity}")
 
 
 class CertExpiryProbe(Probe):
@@ -131,6 +136,7 @@ class CertExpiryProbe(Probe):
     """
 
     type: ClassVar[str] = "cert-expiry"
+    reads_readiness: ClassVar[bool] = True
 
     def __init__(self, secret: str, days: int = 14, key: str = "tls.crt") -> None:
         if int(days) < 0:
@@ -172,9 +178,9 @@ class CertExpiryProbe(Probe):
         not_after = cert.not_valid_after_utc
         remaining = (not_after - datetime.now(UTC)).days
         if remaining < 0:
-            return ProbeResult(False, f"{self.secret}: certificate expired {-remaining}d ago")
+            return ProbeResult.read(False, f"{self.secret}: certificate expired {-remaining}d ago")
         healthy = remaining >= self.days
-        return ProbeResult(
+        return ProbeResult.read(
             healthy, f"{self.secret}: {remaining}d until expiry (need >= {self.days})"
         )
 
@@ -189,6 +195,7 @@ class RestartCountProbe(Probe):
     """
 
     type: ClassVar[str] = "restart-count"
+    reads_readiness: ClassVar[bool] = True
 
     def __init__(self, selector: str, max_restarts: int = 5) -> None:
         if int(max_restarts) < 1:
@@ -223,13 +230,13 @@ class RestartCountProbe(Probe):
                 restarts = int(cs.get("restartCount", 0) or 0)
                 why = _crash_reason(cs)
                 if why:  # CrashLoopBackOff / OOMKilled trumps a raw count
-                    return ProbeResult(False, f"{pod_name}/{cs.get('name', '?')}: {why}")
+                    return ProbeResult.read(False, f"{pod_name}/{cs.get('name', '?')}: {why}")
                 if restarts > worst_restarts:
                     worst_restarts = restarts
                     reason = f"{pod_name}/{cs.get('name', '?')} restarted {restarts}x"
 
         if worst_restarts >= self.max_restarts:
-            return ProbeResult(False, f"{reason} (>= {self.max_restarts})")
+            return ProbeResult.read(False, f"{reason} (>= {self.max_restarts})")
         return ProbeResult(True, f"{len(items)} pod(s), worst {max(worst_restarts, 0)} restarts")
 
 

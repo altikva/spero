@@ -16,6 +16,45 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-29
+
+### Added
+
+- **Delay before acting on a not-ready target**: an optional per-target
+  `unready_grace_s`. No alert and no remediation until the target has read as not
+  ready for that long without interruption. Accepted on the probes that read a
+  Kubernetes status; a value above 0 is refused on the others. A failed reading is
+  never delayed, and `spero run` ignores the delay.
+- **Owned processes**: `provider: owned` with an `owned-process` probe makes
+  `spero watch` start a foreground process and supervise it as its parent. A crash
+  is restarted at once under the target's `breaker`, a clean exit waits for
+  `spero start`, and `spero stop`, shutdown and reload end the whole process group.
+  Other commands report such a target as not supervised. `/status` gains a
+  `supervised` field. The store gains a `clean_exit` table. POSIX only; see the
+  README for the limits.
+
+### Changed
+
+- At most 10,000 events are kept in memory; the list had no limit. The oldest are
+  dropped first, the log says how many were lost, and `GET /events` gains a
+  `dropped` field. The event panel of `spero top` keeps at most 10,000 lines.
+- `elpio-service` targets now wait 20 s by default. At the default 30 s interval, a
+  real outage alerts at the second reading, 30 s later than before. Set
+  `unready_grace_s: 0` to alert at once.
+
+### Fixed
+
+- **Policy load errors** no longer quote the input, which could put `env` values or a
+  command line in the log or in the owner's HTTP answer.
+- **Events lost without a trace**: cancelling a flush of events to the store, as a
+  refresh of `spero top --store` does during a slow write, lost the batch if the
+  write then failed. The write now goes on, and the batch is stored or kept.
+- **Empty event panel in `spero top --store`**: the events were stored before the
+  panel read them, so a store that could be written showed none.
+- **Events lost at a stop without a number**: `watch`, `run` and `top --store` now try
+  once more to store the events still waiting, for at most 2 seconds in `watch` and
+  `top`, and log how many are lost if the store does not take them.
+
 ## [0.6.1] - 2026-12-28
 
 ### Fixed
@@ -289,7 +328,8 @@ A security-hardening and observability release from a full code audit.
 - **CLI** — `status`, `run`, `watch`, `heal`, `ask`, `diagnose`, `forecast`, `serve`.
 - **Control plane** — FastAPI app with `/health` and `/targets`.
 
-[Unreleased]: https://github.com/altikva/spero/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/altikva/spero/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/altikva/spero/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/altikva/spero/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/altikva/spero/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/altikva/spero/releases/tag/v0.5.0

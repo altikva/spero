@@ -73,7 +73,7 @@ def test_status_and_events_with_supervisor() -> None:
     assert body["targets"][0]["healthy"] is None  # not probed yet
     e = api.get("/events")
     assert e.status_code == 200
-    assert e.json() == {"events": []}
+    assert e.json() == {"events": [], "dropped": 0}
 
 
 def test_objects_503_without_supervisor() -> None:

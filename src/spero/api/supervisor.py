@@ -134,6 +134,7 @@ class Supervisor:
                 "probe": probe,
                 "healthy": None,
                 "stopped": False,
+                "supervised": True,
                 "failures": 0,
                 "detail": "",
                 "action": None,
@@ -142,8 +143,9 @@ class Supervisor:
             "target": name,
             "provider": provider,
             "probe": probe,
-            "healthy": o.healthy,
+            "healthy": None if o.unsupervised else o.healthy,
             "stopped": o.stopped,
+            "supervised": not o.unsupervised,
             "failures": o.failures,
             "detail": o.detail,
             "action": _action_dict(o),
@@ -188,7 +190,7 @@ class Supervisor:
         ]
         for t in self.policy.targets:
             o = self.latest.get(t.name)
-            if o is not None:
+            if o is not None and not o.unsupervised:
                 lines.append(f'spero_target_healthy{{target="{_esc(t.name)}"}} {int(o.healthy)}')
         lines += [
             "# HELP spero_target_stopped 1 if the target is stopped on request",
@@ -213,6 +215,10 @@ class Supervisor:
         if target is None:
             raise KeyError(name)
         return target
+
+    def dropped_events(self) -> int:
+        """Events lost to the engine's memory limit since the start."""
+        return self.engine.dropped
 
     def events(self, limit: int = 50) -> list[dict[str, str]]:
         """Recent events, newest last. From the store if persisting, else in-memory."""

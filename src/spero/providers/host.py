@@ -12,7 +12,9 @@
 ``SSHProvider`` uses asyncssh, the native-async transport that fits a control
 plane fanning remediation across many hosts concurrently.
 
-Provider policy strings: ``local`` or ``ssh:[user@]host[:port]``.
+Provider policy strings: ``local`` or ``ssh:[user@]host[:port]``. ``owned`` is
+parsed here too, but its provider is long-lived and built by ``spero watch``
+(see ``spero.providers.owned``).
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ import asyncssh
 
 from spero.providers.base import Provider
 from spero.providers.command import NOT_FOUND_RC, TIMEOUT_RC, CommandResult, run_local_async
+from spero.providers.owned import OWNED
 
 # Sentinel: use asyncssh's default known_hosts handling (verify against the user's
 # ~/.ssh/known_hosts). Pass known_hosts=None to a provider to DISABLE verification
@@ -187,12 +190,14 @@ def parse_provider_spec(spec: str) -> tuple[str, object | None]:
 
     Pure and side-effect free so it can back a Pydantic validator -- bad provider
     strings then fail at policy load, not mid-remediation. ``detail`` is an
-    ``SSHTarget`` for ssh, a ``KubeTarget`` for k8s, or ``None`` for local.
+    ``SSHTarget`` for ssh, a ``KubeTarget`` for k8s, or ``None`` for local and owned.
     """
     from spero.providers.kubernetes import parse_kube_dest
 
     if spec == "local":
         return "local", None
+    if spec == OWNED:
+        return OWNED, None
     if spec.startswith("ssh:"):
         return "ssh", parse_ssh_dest(spec[len("ssh:") :])
     if spec == "k8s":
@@ -201,7 +206,7 @@ def parse_provider_spec(spec: str) -> tuple[str, object | None]:
         return "k8s", parse_kube_dest(spec[len("k8s:") :])
     raise ValueError(
         f"unknown provider spec: {spec!r} "
-        "(expected 'local', 'ssh:[user@]host[:port]', or 'k8s:[context][/namespace]')"
+        "(expected 'local', 'owned', 'ssh:[user@]host[:port]', or 'k8s:[context][/namespace]')"
     )
 
 
@@ -210,6 +215,9 @@ def make_provider(spec: str, *, known_hosts: Any = _DEFAULT_KNOWN_HOSTS) -> Prov
     from spero.providers.kubernetes import KubernetesProvider, KubeTarget
 
     kind, detail = parse_provider_spec(spec)
+    if kind == OWNED:
+        # A provider built per check would lose the handles of what it started.
+        raise ValueError("'owned' targets are only supervised by `spero watch`")
     if kind == "local":
         return LocalProvider()
     if kind == "ssh":

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Autonomy(StrEnum):
@@ -83,10 +83,14 @@ class BreakerSpec(BaseModel):
 
 class TargetPolicy(BaseModel):
     name: str
-    provider: str = "local"  # "local" or "ssh:[user@]host[:port]"
+    # "local", "owned", "ssh:[user@]host[:port]" or "k8s:[context][/namespace]"
+    provider: str = "local"
     probe: ProbeSpec
     remediations: list[RemediationSpec] = Field(default_factory=list)
     breaker: BreakerSpec | None = None
+    # Seconds a target must read as not ready, without interruption, before it is
+    # acted on. Unset takes the probe's default.
+    unready_grace_s: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
     @field_validator("provider")
     @classmethod
@@ -106,7 +110,14 @@ class TargetPolicy(BaseModel):
         from spero.probes import build_probe
         from spero.remediations import build_remediation
 
-        build_probe(self.probe)  # raises on unknown type / bad params
+        probe = build_probe(self.probe)  # raises on unknown type / bad params
+        self._validate_owned()
+        if self.unready_grace_s and not probe.reads_readiness:
+            raise ValueError(
+                f"target {self.name!r} sets unready_grace_s, which probe {self.probe.type!r} "
+                "does not support: it cannot tell 'not ready' from 'could not be read' "
+                "(remove it or set 0)"
+            )
         last = 0
         for spec in self.remediations:
             rem = build_remediation(spec)
@@ -128,8 +139,33 @@ class TargetPolicy(BaseModel):
             last = spec.max_attempts
         return self
 
+    def _validate_owned(self) -> None:
+        """An owned process is its own provider, probe and remediation, and it is
+        restarted at once, so it has to be bounded."""
+        owned = self.provider == "owned"
+        if owned != (self.probe.type == "owned-process"):
+            raise ValueError(
+                f"target {self.name!r}: provider 'owned' and probe 'owned-process' go together"
+            )
+        if not owned:
+            return
+        if self.remediations:
+            raise ValueError(
+                f"target {self.name!r}: an owned process takes no remediations, "
+                "restarting it is what the target means"
+            )
+        if self.breaker is None:
+            raise ValueError(
+                f"target {self.name!r}: an owned process needs a breaker, "
+                "so that restarts cannot loop without end"
+            )
+
 
 class Policy(BaseModel):
+    # A load error is logged, and returned by the API: it must not quote the input,
+    # which holds env values and command lines.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     version: int = 1
     frozen: bool = False  # global action freeze
     targets: list[TargetPolicy] = Field(default_factory=list)

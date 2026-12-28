@@ -72,7 +72,21 @@ def _prepare_args(
     return command, display, ""
 
 
-def _prepare_env(env: Mapping[str, str] | None, env_replace: bool) -> dict[str, str] | None:
+def check_env_params(env: object, env_replace: object) -> None:
+    """Validate the ``env`` / ``env_replace`` pair of a policy. Raises TypeError."""
+    if env is not None and (
+        not isinstance(env, Mapping)
+        or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items())
+    ):
+        raise TypeError("env must be a mapping of strings to strings")
+    if not isinstance(env_replace, bool):
+        raise TypeError("env_replace must be a boolean")
+    if env_replace and env is None:
+        raise TypeError("env_replace needs env (the variables to start with)")
+
+
+def prepare_env(env: Mapping[str, str] | None, env_replace: bool) -> dict[str, str] | None:
+    """The environment of a child process. None means inherit this one."""
     if env is None:
         return None
     if env_replace:
@@ -102,7 +116,7 @@ def run_local(
     args, display, err = _prepare_args(command, shell)
     if args is None:
         return CommandResult(NOT_FOUND_RC, "", err, display)
-    proc_env = _prepare_env(env, env_replace)
+    proc_env = prepare_env(env, env_replace)
 
     result = CommandResult(returncode=-1, stdout="", stderr="", command=display)
     for _attempt in range(retries + 1):
@@ -146,7 +160,7 @@ async def run_local_async(
     args, display, err = _prepare_args(command, shell)
     if args is None:
         return CommandResult(NOT_FOUND_RC, "", err, display)
-    proc_env = _prepare_env(env, env_replace)
+    proc_env = prepare_env(env, env_replace)
 
     result = CommandResult(returncode=-1, stdout="", stderr="", command=display)
     for _attempt in range(retries + 1):

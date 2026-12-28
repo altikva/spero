@@ -42,6 +42,8 @@ class ElpioServiceProbe(Probe):
     """
 
     type: ClassVar[str] = "elpio-service"
+    reads_readiness: ClassVar[bool] = True
+    default_unready_grace_s: ClassVar[float] = 20
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -68,7 +70,7 @@ class ElpioServiceProbe(Probe):
 
         ready, reason = _ready(status)
         if not ready:
-            return ProbeResult(False, f"{self.name}: not ready{_paren(reason)}")
+            return ProbeResult.read(False, f"{self.name}: not ready{_paren(reason)}")
         engine = status.get("engine")
         return ProbeResult(True, f"{self.name}: ready{_on(engine)}")
 
@@ -82,6 +84,7 @@ class ElpioFunctionProbe(Probe):
     """
 
     type: ClassVar[str] = "elpio-function"
+    reads_readiness: ClassVar[bool] = True
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -102,7 +105,7 @@ class ElpioFunctionProbe(Probe):
 
         ready, reason = _ready(status)
         if not ready:
-            return ProbeResult(False, f"{self.name}: not ready{_paren(reason)}")
+            return ProbeResult.read(False, f"{self.name}: not ready{_paren(reason)}")
         service = status.get("serviceName")
         return ProbeResult(True, f"{self.name}: ready{f', serves {service}' if service else ''}")
 
@@ -116,6 +119,7 @@ class ElpioTaskProbe(Probe):
     """
 
     type: ClassVar[str] = "elpio-task"
+    reads_readiness: ClassVar[bool] = True
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -138,7 +142,7 @@ class ElpioTaskProbe(Probe):
 
         ready, reason = _ready(status)
         if not ready:
-            return ProbeResult(False, f"{self.name}: not ready{_paren(reason)}")
+            return ProbeResult.read(False, f"{self.name}: not ready{_paren(reason)}")
         backlog = status.get("queueLength")
         depth = f", {backlog} queued" if backlog is not None else ""
         return ProbeResult(True, f"{self.name}: ready{depth}")

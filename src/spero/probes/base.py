@@ -16,6 +16,10 @@ from typing import ClassVar
 
 from spero.providers.base import Provider
 
+# The target answered, and said it is not ready. Any other failed result means it
+# could not be read, which is never delayed.
+NOT_READY = "not_ready"
+
 
 @dataclass(slots=True)
 class ProbeResult:
@@ -32,6 +36,11 @@ class ProbeResult:
     state: str = ""
     remediable: bool = True
 
+    @classmethod
+    def read(cls, healthy: bool, detail: str) -> ProbeResult:
+        """The result of a status that was actually read, ready or not."""
+        return cls(healthy, detail, state="" if healthy else NOT_READY)
+
 
 class Probe(ABC):
     """Checks one target's health through a provider.
@@ -41,6 +50,10 @@ class Probe(ABC):
     """
 
     type: ClassVar[str] = ""
+    # True when the probe reports NOT_READY apart from "could not be read", which
+    # is what a policy needs to set ``unready_grace_s`` above 0 on it.
+    reads_readiness: ClassVar[bool] = False
+    default_unready_grace_s: ClassVar[float] = 0
 
     @abstractmethod
     async def check(self, provider: Provider) -> ProbeResult:

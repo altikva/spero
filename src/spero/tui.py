@@ -30,7 +30,7 @@ from textual.widgets import DataTable, Footer, RichLog, Static, TextArea
 from textual.worker import Worker
 
 from spero import __version__
-from spero.core.engine import ActionStatus, Engine
+from spero.core.engine import MAX_EVENTS, ActionStatus, Engine
 from spero.core.models import Policy, RemediationSpec, TargetPolicy
 from spero.store.state import open_state_store
 from spero.ui import BANNER as _BANNER
@@ -167,7 +167,7 @@ class SperoTopApp(App[None]):
         yield Static(_BANNER, id="banner")
         yield Static(id="status")
         yield DataTable(id="targets", cursor_type="row", zebra_stripes=True)
-        yield RichLog(id="events", markup=True, highlight=False, wrap=True)
+        yield RichLog(id="events", markup=True, highlight=False, wrap=True, max_lines=MAX_EVENTS)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -190,6 +190,9 @@ class SperoTopApp(App[None]):
         self.set_interval(self.interval, self._tick)
         self._tick()  # first cycle immediately
 
+    async def on_unmount(self) -> None:
+        await self.engine.store_last(self.store_engine)
+
     def _tick(self) -> None:
         self.run_worker(self._cycle(), exclusive=True, group="cycle")
 
@@ -203,13 +206,13 @@ class SperoTopApp(App[None]):
             for o in outcomes
             if o.stopped or (o.action is not None and o.action.status is ActionStatus.applied)
         }
-        if self.store_engine is not None:
-            await self.engine.persist(self.store_engine)
 
         table = self.query_one("#targets", DataTable)
         for o in outcomes:
             if o.stopped:
                 health = Text("stopped", style="yellow")
+            elif o.unsupervised:
+                health = Text("not supervised", style="dim")
             elif o.healthy:
                 health = Text("healthy", style="green")
             else:
@@ -226,15 +229,16 @@ class SperoTopApp(App[None]):
 
         self._drain_events()
         self._update_status()
+        # Last: storing the events empties the list they are shown from, and a
+        # slow store must not hold back the screen.
+        if self.store_engine is not None:
+            await self.engine.persist(self.store_engine)
 
     def _drain_events(self) -> None:
         log = self.query_one("#events", RichLog)
-        events = self.engine.events
-        if self._event_cursor > len(events):  # store flush reset the buffer
-            self._event_cursor = 0
-        for e in events[self._event_cursor :]:
+        events, self._event_cursor = self.engine.events_since(self._event_cursor)
+        for e in events:
             log.write(f"[dim]{e.target}[/] [{_event_style(e.kind)}]{e.kind}[/] {e.detail}")
-        self._event_cursor = len(events)
 
     def _update_status(self) -> None:
         flags = []
@@ -377,7 +381,9 @@ class SperoTopApp(App[None]):
 def run_top_app(policy_obj: object, *, interval: float, store: bool) -> None:
     """Run the Textual dashboard (blocking; Textual owns its own event loop)."""
     assert isinstance(policy_obj, Policy)
-    SperoTopApp(policy_obj, interval=interval, store=store).run()
+    app = SperoTopApp(policy_obj, interval=interval, store=store)
+    app.run()
+    app.engine.report_lost()  # not before: the screen would swallow it
 
 
 class SperoRemoteApp(App[None]):
@@ -410,7 +416,7 @@ class SperoRemoteApp(App[None]):
         yield Static(_BANNER, id="banner")
         yield Static(id="status")
         yield DataTable(id="targets", cursor_type="row", zebra_stripes=True)
-        yield RichLog(id="events", markup=True, highlight=False, wrap=True)
+        yield RichLog(id="events", markup=True, highlight=False, wrap=True, max_lines=MAX_EVENTS)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -449,6 +455,8 @@ class SperoRemoteApp(App[None]):
             healthy = t.get("healthy")
             if t.get("stopped"):
                 health = Text("stopped", style="yellow")
+            elif t.get("supervised") is False:
+                health = Text("not supervised", style="dim")
             elif healthy is None:
                 health = Text("...", style="dim")
             else:
