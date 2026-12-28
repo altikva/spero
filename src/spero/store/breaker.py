@@ -18,11 +18,22 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from sqlalchemy import Engine, delete
+from sqlalchemy import Engine, delete, select
 
 from spero.core.breaker import BreakerState
-from spero.store.db import session_scope
+from spero.store.db import check_writable, session_scope
 from spero.store.models import BreakerRow
+
+
+def _state(row: BreakerRow) -> BreakerState:
+    tripped_at = row.tripped_at
+    if tripped_at is not None and tripped_at.tzinfo is None:
+        tripped_at = tripped_at.replace(tzinfo=UTC)  # SQLite drops the zone
+    return BreakerState(
+        restarts=[float(t) for t in json.loads(row.restarts or "[]")],
+        tripped_at=tripped_at.timestamp() if tripped_at else None,
+        detail=row.detail,
+    )
 
 
 class SQLBreakerStore:
@@ -32,16 +43,14 @@ class SQLBreakerStore:
     def load(self, target: str) -> BreakerState:
         with session_scope(self.engine) as session:
             row = session.get(BreakerRow, target)
-            if row is None:
-                return BreakerState()
-            tripped_at = row.tripped_at
-            if tripped_at is not None and tripped_at.tzinfo is None:
-                tripped_at = tripped_at.replace(tzinfo=UTC)  # SQLite drops the zone
-            return BreakerState(
-                restarts=[float(t) for t in json.loads(row.restarts or "[]")],
-                tripped_at=tripped_at.timestamp() if tripped_at else None,
-                detail=row.detail,
-            )
+            return _state(row) if row is not None else BreakerState()
+
+    def all(self) -> dict[str, BreakerState]:
+        with session_scope(self.engine) as session:
+            return {row.target: _state(row) for row in session.scalars(select(BreakerRow))}
+
+    def check_writable(self) -> None:
+        check_writable(self.engine)
 
     def save(self, target: str, state: BreakerState) -> None:
         tripped_at = (

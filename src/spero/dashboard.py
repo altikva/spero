@@ -29,15 +29,12 @@ from typing import Any
 from rich.console import Console, Group, RenderableType
 from rich.panel import Panel
 from rich.table import Table
-from sqlalchemy import Engine as SAEngine
 
 from spero import __version__
 from spero.core.engine import ActionStatus, Engine, TargetOutcome
 from spero.core.models import Policy, RemediationSpec, TargetPolicy
-from spero.store import Event, init_db, make_engine
-from spero.store.breaker import SQLBreakerStore
+from spero.store import Event
 from spero.store.state import open_state_store
-from spero.store.stop import SQLStopStore
 from spero.ui import STATUS_STYLE, event_style
 
 console = Console()
@@ -50,14 +47,6 @@ _TOP_KEYS = (
 
 def _now() -> str:
     return datetime.now().strftime("%H:%M:%S")
-
-
-def _store_engine() -> SAEngine:
-    from spero.config import settings
-
-    engine = make_engine(settings.database_url)
-    init_db(engine)
-    return engine
 
 
 def _render_top(
@@ -217,7 +206,7 @@ async def run_top(policy_obj: object, *, interval: float, store: bool) -> None:
     state = _TopState()
     # Stops and breaker state live in the store, --store or not. Asking for
     # --store makes the store mandatory.
-    db = _store_engine() if store else open_state_store()
+    db = open_state_store(required=store)
 
     async def _approve(target: TargetPolicy, spec: RemediationSpec) -> bool:
         return target.name in state.approved
@@ -226,8 +215,8 @@ async def run_top(policy_obj: object, *, interval: float, store: bool) -> None:
         policy_obj,
         approver=_approve,
         approver_name="human",
-        stop_store=SQLStopStore(db) if db is not None else None,
-        breaker_store=SQLBreakerStore(db) if db is not None else None,
+        stop_store=db.stops,
+        breaker_store=db.breakers,
     )
 
     stop = asyncio.Event()
@@ -259,7 +248,7 @@ async def run_top(policy_obj: object, *, interval: float, store: bool) -> None:
                         or (o.action is not None and o.action.status is ActionStatus.applied)
                     }
                     if store:
-                        await engine.persist(db)
+                        await engine.persist(db.engine)
                 live.update(
                     _render_top(policy_obj, state.outcomes, engine.events, state.paused),
                     refresh=True,

@@ -17,13 +17,12 @@ import pytest
 import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy.exc import OperationalError
 from typer.testing import CliRunner
 
 from spero.config import Settings, settings
 from spero.core.policy import load_policy_str
 from spero.core.stop import MemoryStopStore
-from spero.store.state import open_state_store
+from spero.store.state import StoreUnavailable, open_state_store
 
 POLICY = """
 version: 1
@@ -70,13 +69,14 @@ def test_serve_refuses_a_configured_store_that_fails(
 ) -> None:
     monkeypatch.setattr(settings, "database_url", f"sqlite:///{unwritable}/missing/spero.db")
     result, served = _serve(unwritable, monkeypatch)
-    assert isinstance(result.exception, OperationalError)  # type: ignore[attr-defined]
+    assert result.exit_code == 1  # type: ignore[attr-defined]
+    assert "SPERO_DATABASE_URL" in result.stderr  # type: ignore[attr-defined]
     assert served == []
 
 
 def test_state_store_is_used_when_it_opens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "database_url", f"sqlite:///{tmp_path / 'spero.db'}")
-    assert open_state_store() is not None
+    assert open_state_store().engine is not None
     assert (tmp_path / "spero.db").is_file()
 
 
@@ -90,7 +90,7 @@ async def test_top_starts_without_a_store(
 
     monkeypatch.setattr(dashboard, "_wait_first", leave)
     await dashboard.run_top(load_policy_str(POLICY), interval=999, store=False)
-    with pytest.raises(OperationalError):
+    with pytest.raises(StoreUnavailable):
         await dashboard.run_top(load_policy_str(POLICY), interval=999, store=True)
 
 
@@ -100,7 +100,7 @@ def test_top_app_starts_without_a_store(unwritable: Path) -> None:
 
     app = SperoTopApp(load_policy_str(POLICY), interval=999, store=False)
     assert isinstance(app.engine.stop_store, MemoryStopStore)
-    with pytest.raises(OperationalError):
+    with pytest.raises(StoreUnavailable):
         SperoTopApp(load_policy_str(POLICY), interval=999, store=True)
 
 

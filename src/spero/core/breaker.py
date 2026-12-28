@@ -67,6 +67,10 @@ class BreakerStore(Protocol):
 
     def save(self, target: str, state: BreakerState) -> None: ...
 
+    def check_writable(self) -> None:
+        """Raise if a state cannot be saved right now."""
+        ...
+
     def reset(self, target: str) -> bool:
         """Clear the state of ``target``. Returns True if it was tripped."""
         ...
@@ -84,6 +88,9 @@ class MemoryBreakerStore:
 
     def save(self, target: str, state: BreakerState) -> None:
         self._states[target] = BreakerState(list(state.restarts), state.tripped_at, state.detail)
+
+    def check_writable(self) -> None:
+        return None
 
     def reset(self, target: str) -> bool:
         s = self._states.pop(target, None)
