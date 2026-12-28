@@ -16,6 +16,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-28
+
 ### Added
 
 - **Contributor License Agreement**: `CLA.md` and `CONTRIBUTING.md`. A `cla`
@@ -91,6 +93,21 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the latest security fixes; fastmcp 3 is no longer accepted. fastmcp 2.x also
   pulled in diskcache, which has an advisory with no fixed release. Spero has no
   MCP server yet, so no code changes.
+
+### Changed
+
+- The `mcp` extra moves to fastmcp 4 (`fastmcp>=4.2.10,<5`).
+- The Docker image is built on `python:3.15-slim`, and CI now builds and
+  smoke-tests it on every pull request. The image is not published.
+- The lockfile moves to anthropic 2.21, cryptography 51, fastmcp 4.2.10, httpx
+  0.29, pydantic 2.14, PyYAML 6.0.5 and watchdog 7.1, and on the development side
+  to ruff 0.17.7 and a newer types-PyYAML, along with routine minor updates. The
+  minimum versions declared in `pyproject.toml` are unchanged apart from the four
+  listed under Security.
+- `Provider.run` takes a new `env_replace` keyword (see the `respawn` entry). A
+  provider written outside Spero must accept it.
+- Every action in the release workflow, including the PyPI publish action, is
+  pinned to a commit.
 
 ## [0.5.0] - 2026-10-20
 
@@ -252,7 +269,8 @@ A security-hardening and observability release from a full code audit.
 - **CLI** — `status`, `run`, `watch`, `heal`, `ask`, `diagnose`, `forecast`, `serve`.
 - **Control plane** — FastAPI app with `/health` and `/targets`.
 
-[Unreleased]: https://github.com/altikva/spero/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/altikva/spero/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/altikva/spero/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/altikva/spero/releases/tag/v0.5.0
 [0.4.0]: https://github.com/altikva/spero/releases/tag/v0.4.0
 [0.3.0]: https://github.com/altikva/spero/releases/tag/v0.3.0
