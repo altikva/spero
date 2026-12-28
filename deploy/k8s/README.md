@@ -24,8 +24,9 @@ declares remediations.
 The `acting` overlay adds a second ClusterRole (`spero-remediator`) and binding
 on top of the base. It grants exactly the mutating verbs spero needs: patch
 deployments, get/patch/update deployments/scale, delete pods, patch
-ScaledObjects. It also grants coordination.k8s.io leases (get, create, update)
-for leader election, so only one replica acts at a time. The base never carries
+ScaledObjects. It also grants coordination.k8s.io leases (get, create, update),
+reserved for leader election, which spero does not implement yet: keep
+`replicas: 1`, because two replicas would both remediate. The base never carries
 mutating verbs: acting is always an explicit opt-in.
 
 ## Apply
@@ -128,8 +129,8 @@ offline. To use it in-cluster, set the Deployment args to
 
 Spero runs as a plain always-on Deployment, not a Knative scale-to-zero service.
 A supervisor has to stay up: if it scaled to zero, nothing would be watching when
-a workload degrades. So `replicas: 1`, leader election guards against an
-accidental scaleup, and the pod is hardened (non-root, read-only root fs, all
+a workload degrades. So `replicas: 1` (do not raise it: nothing keeps two
+replicas from acting at once), and the pod is hardened (non-root, read-only root fs, all
 capabilities dropped, RuntimeDefault seccomp).
 
 Spero works standalone. With the `acting` overlay it can auto-remediate the

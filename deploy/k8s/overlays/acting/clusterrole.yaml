@@ -24,7 +24,7 @@ rules:
   - apiGroups: ["keda.sh"]
     resources: ["scaledobjects"]
     verbs: ["patch"]
-  # Leader election: one active remediator even if the Deployment scales up.
+  # Reserved for leader election, not implemented yet: keep one replica.
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "create", "update"]
