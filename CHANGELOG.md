@@ -49,6 +49,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   write then failed. The write now goes on, and the batch is stored or kept.
 - **Empty event panel in `spero top --store`**: the events were stored before the
   panel read them, so a store that could be written showed none.
+- **Events lost at a stop without a number**: `watch`, `run` and `top --store` now try
+  once more to store the events still waiting, for at most 2 seconds in `watch` and
+  `top`, and log how many are lost if the store does not take them.
 
 ## [0.6.1] - 2026-12-28
 

@@ -10,7 +10,8 @@
 """Usage: python linux_trial.py <spero binary> <empty output dir> [part ...]
 
 Parts: ``lifecycle`` (any POSIX system), ``store`` (a full loop-mounted disk on
-Linux as root, a read-only store elsewhere), ``serve`` (the limit on the events
+Linux as root, a read-only store elsewhere), ``stop`` (what a stop says about the
+events still waiting for such a store, or for a locked one), ``serve`` (the limit on the events
 that ``spero serve`` keeps in memory) and ``systemd`` (Linux as root: it
 installs a ``spero`` user, ``/opt/spero`` and ``spero.service``, so use a machine
 you can throw away). All of them by default.
@@ -26,6 +27,7 @@ import os
 import platform
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -329,6 +331,60 @@ def store(spero: str, out: Path, report: Report) -> None:
         disk.close()
 
 
+def stop(spero: str, out: Path, report: Report) -> None:
+    report.title("events waiting for the store when watch stops")
+    for case in ("unwritable", "back in time", "locked"):
+        work = out / f"stop-{case.replace(' ', '-')}"
+        work.mkdir()
+        disk = Disk(work)
+        db = disk.path / "state.db"
+        policy = work / "policy.yaml"
+        # Counted by the probe itself: what watch prints comes after the write.
+        (work / "probe.sh").write_text(f"echo x >> {work}/checks\nexit 1\n")
+        write_policy(
+            policy,
+            f"""  - name: web
+    probe: {{type: command, interval: 1, params: {{command: "sh {work}/probe.sh"}}}}
+""",
+        )
+        cli = Cli(spero, work, db)
+        watch = cli.watch(policy)
+        other = None
+        try:
+            time.sleep(4)
+            if case == "locked":
+                other = sqlite3.connect(db, isolation_level=None)
+                other.execute("BEGIN IMMEDIATE")
+            else:
+                disk.fill()
+            time.sleep(4)
+            if case == "back in time":
+                disk.free()
+        finally:
+            begin = time.monotonic()
+            watch.send_signal(signal.SIGTERM)
+            rc = watch.wait(30)
+            seconds = time.monotonic() - begin
+        if other is not None:
+            other.execute("ROLLBACK")
+            other.close()
+        if case == "unwritable":
+            disk.free()
+        report.check(rc == 0 and seconds < 5, f"{case}: watch ends (code {rc}, {seconds:.1f}s)")
+        text = cli.log.read_text()
+        seen = len((work / "checks").read_text().split())
+        with sqlite3.connect(db) as store_db:
+            kept = store_db.execute("select count(*) from events").fetchone()[0]
+        lines = [ln for ln in text.splitlines() if "stopped before the store" in ln]
+        lost = int(lines[0].split("last events: ")[1].split()[0]) if lines else 0
+        report.check(
+            kept + lost == seen and len(lines) == (0 if case == "back in time" else 1),
+            f"{case}: {seen} events, {kept} stored, {lost} said to be lost",
+        )
+        store_db.close()
+        disk.close()
+
+
 def fetch(path: str) -> dict[str, object]:
     with urllib.request.urlopen(f"http://127.0.0.1:{PORT}{path}", timeout=20) as answer:
         body: dict[str, object] = json.load(answer)
@@ -487,7 +543,13 @@ def systemd_stop(mode: str, home: Path, out: Path, report: Report) -> None:
     )
 
 
-PARTS = {"lifecycle": lifecycle, "store": store, "serve": serve, "systemd": systemd}
+PARTS = {
+    "lifecycle": lifecycle,
+    "store": store,
+    "stop": stop,
+    "serve": serve,
+    "systemd": systemd,
+}
 
 
 def main() -> int:
