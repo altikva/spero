@@ -25,13 +25,17 @@ Environment=SPERO_DATABASE_URL=sqlite:////var/lib/spero/spero.db
 ExecStart=/opt/spero/.venv/bin/spero watch --policy /etc/spero/policy.yaml
 Restart=on-failure
 RestartSec=5
+# With owned processes, keep this above their longest stop_timeout_s.
 TimeoutStopSec=20
+# KillMode stays at its default, so programs started by `respawn` get a SIGTERM. An
+# owned process may then get two: see "Owned processes" in the README.
 
 # Hardening
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+# Add the directories where owned processes write, their logs included.
 ReadWritePaths=/var/lib/spero
 ProtectKernelTunables=true
 ProtectControlGroups=true
