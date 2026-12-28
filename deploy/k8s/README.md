@@ -71,8 +71,10 @@ live state over HTTP on port 8800: `/status` (per-target health and the last
 action), `/events` (recent probe and remediation events), `/objects/{target}`
 (the target's object as YAML), `/logs/{target}?tail=N` (the last N log lines of
 the target's pods), `/logs/{target}/stream` (a live `kubectl logs -f` SSE follow),
-and `/metrics` (Prometheus text: per-target health and failure counts). It serves
-store-less, so nothing is written under the read-only root filesystem.
+and `/metrics` (Prometheus text: per-target health and failure counts). Events
+stay in memory. Requested stops go to a small SQLite file in the `/tmp` scratch
+volume (`SPERO_DATABASE_URL`), so they survive a container restart but not a
+replaced pod; point the variable at a persistent database to keep them longer.
 
 Watch it from your laptop by port-forwarding to the pod, then pointing a local
 spero at it:

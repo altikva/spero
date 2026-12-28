@@ -45,6 +45,7 @@ from spero.providers.host import make_provider
 from spero.remediations import build_remediation
 from spero.store import Event, init_db, make_engine, recent_events
 from spero.store.breaker import SQLBreakerStore
+from spero.store.state import open_state_store
 from spero.store.stop import SQLStopStore
 from spero.ui import BANNER, STATUS_STYLE
 
@@ -530,10 +531,11 @@ def serve(
         # store-less: events stay in memory; alert channel from config (Null if unset)
         # Requested stops still go to the store, so `spero stop` and a restart of
         # the server agree with what the API set.
+        db = open_state_store()
         sup = Supervisor(
             load_policy(policy),
             alerter=make_alerter(settings),
-            stop_store=SQLStopStore(_store_engine()),
+            stop_store=SQLStopStore(db) if db is not None else None,
         )
     uvicorn.run(create_app(supervisor=sup), host=host, port=port)
 

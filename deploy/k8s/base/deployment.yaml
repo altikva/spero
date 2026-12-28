@@ -32,8 +32,9 @@ spec:
       containers:
         - name: spero
           image: ghcr.io/altikva/spero:0.2.0
-          # serve supervises AND exposes live /status + /events (store-less, so it
-          # writes nothing under the read-only rootfs). Observe it from outside with
+          # serve supervises AND exposes live /status + /events (events stay in
+          # memory; requested stops go to the store set by SPERO_DATABASE_URL below).
+          # Observe it from outside with
           # `kubectl -n spero-system port-forward deploy/spero 8800:8800`
           # then `spero top --remote http://localhost:8800`.
           args: ["serve", "--host", "0.0.0.0", "--policy", "/etc/spero/policy.yaml"]
@@ -47,6 +48,12 @@ spec:
             initialDelaySeconds: 3
             periodSeconds: 10
           env:
+            # Requested stops are kept in a small SQLite file. The rootfs is
+            # read-only, so it lives in the /tmp scratch volume: it survives a
+            # container restart, not a replaced pod. Point it at a database or a
+            # persistent volume to keep stops longer.
+            - name: SPERO_DATABASE_URL
+              value: "sqlite:////tmp/spero.db"
             # Where the agent dials OUT to. The owner can never reach inbound.
             - name: SPERO_OWNER_URL
               value: "https://owner.example.com"

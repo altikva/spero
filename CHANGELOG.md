@@ -60,6 +60,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`spero serve` and `spero top` in a read-only directory**: both now keep
+  requested stops in the store, and exited at startup when the default
+  `spero.db` could not be created. They now warn and keep that state in memory.
+  A `SPERO_DATABASE_URL` that does not work is still an error, and so is
+  `spero top --store`. The Kubernetes manifests set it to the pod's `/tmp`.
 - **`process` probe when `pgrep` fails**: a missing `pgrep`, a refused process
   list, a timeout or a lost connection was reported as "no process matching",
   so an `auto` respawn could start a second copy of a live process. The target
