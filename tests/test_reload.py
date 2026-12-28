@@ -251,3 +251,19 @@ async def test_cli_watch_reloads_on_sighup(monkeypatch: pytest.MonkeyPatch, tmp_
     await _run_watch(
         load_policy_str(path.read_text()), ai_approve=False, store=False, policy_path=str(path)
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "targets: [{name: a, probe: {type: nope, params: {token: s3cr3t}}}]",
+        "targets:\n  - env: {TOKEN: s3cr3t\n",
+    ],
+    ids=["invalid-policy", "invalid-yaml"],
+)
+def test_a_reload_error_does_not_quote_the_file(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "p.yaml"
+    path.write_text(text)
+    with pytest.raises(PolicyReloadError) as error:
+        PolicyReloader(path).poll(force=True)
+    assert "s3cr3t" not in str(error.value)

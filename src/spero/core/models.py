@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Autonomy(StrEnum):
@@ -139,6 +139,10 @@ class TargetPolicy(BaseModel):
 
 
 class Policy(BaseModel):
+    # A load error is logged, and returned by the API: it must not quote the input,
+    # which holds env values and command lines.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     version: int = 1
     frozen: bool = False  # global action freeze
     targets: list[TargetPolicy] = Field(default_factory=list)
