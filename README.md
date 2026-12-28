@@ -258,6 +258,9 @@ Requested stops and crash-loop breaker states live in the store
 
 - `run` and `watch` (unless `--no-store`), `top --store`, and `serve` or `top` given a
   `SPERO_DATABASE_URL` of their own, refuse to start on a store they cannot write.
+- `--no-store` keeps the restart count of a `breaker` in memory only. `spero run`
+  starts from zero each time, so a scheduled `spero run --no-store` never reaches the
+  limit. Do not combine it with a `breaker`.
 - `serve` and `top` on the default location warn and keep the state in memory,
   starting from the stops and breaker states they can still read. Changes made
   there are lost on exit, and other commands do not see them.
