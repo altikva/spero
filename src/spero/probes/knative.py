@@ -43,6 +43,7 @@ class KnativeServiceProbe(Probe):
     """
 
     type: ClassVar[str] = "knative-service"
+    reads_readiness: ClassVar[bool] = True
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -67,7 +68,7 @@ class KnativeServiceProbe(Probe):
         conditions = status.get("conditions", [])
         ready = _ksvc_find(conditions, "Ready")
         if ready.get("status") != "True":
-            return ProbeResult(False, f"{self.name}: not Ready{_ksvc_why(conditions)}")
+            return ProbeResult.read(False, f"{self.name}: not Ready{_ksvc_why(conditions)}")
 
         revision = status.get("latestReadyRevisionName")
         rev = f", revision {revision}" if revision else ""

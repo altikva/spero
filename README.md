@@ -147,14 +147,40 @@ not.
 
 ## Alerting
 
-Spero fires on first failure and resolves on recovery. `NullAlerter` is the default;
-configure email (SMTP with optional STARTTLS + login), a generic JSON webhook
+Spero fires on first failure, unless a delay applies (below), and resolves on
+recovery. `NullAlerter` is the default; configure email (SMTP with optional STARTTLS + login), a generic JSON webhook
 (`SPERO_ALERT_WEBHOOK_URL`), or Slack (`SPERO_SLACK_WEBHOOK_URL`). The channel is
 used by `run`, `watch`, `serve`, and the dial-home `agent`.
 
-While elpio is being upgraded, an `ElpioService` can report not ready for a few
-seconds although it still answers. A short alert followed by "recovered" is expected
-then; an alert that stays open is a real failure.
+### Waiting before acting on a target that is not ready
+
+```yaml
+targets:
+  - name: orders
+    provider: k8s:/shop
+    probe: {type: elpio-service, params: {name: orders}}
+    unready_grace_s: 20
+```
+
+`unready_grace_s` is the time a target must read as not ready, without interruption,
+before Spero alerts or remediates. It defaults to 20 for `elpio-service` and 0 for
+every other probe; a value you set wins, 0 included. While elpio is being upgraded,
+an `ElpioService` can report not ready for a few seconds although it still answers,
+and the default rides that out.
+
+The cost: at the default 30 s interval, a real `ElpioService` outage alerts at the
+second reading, 30 s later than with `unready_grace_s: 0`.
+
+- During the delay the target shows as unhealthy and each reading is recorded as an
+  event. One healthy reading resets the delay. Remediation attempts are counted only
+  once it has elapsed.
+- A failed reading (command error, unparseable output) is never delayed.
+- A value above 0 is accepted on the `elpio-*`, `knative-service`, `keda-scaledobject`,
+  `pod`, `deployment`, `pvc`, `restart-count` and `cert-expiry` probes, and refused
+  when the policy is loaded on any other, `resource-usage` included.
+- `spero watch`, `top`, `serve` and `agent` apply the delay. `spero run` ignores it:
+  a single check cannot wait, so it alerts at the first reading.
+- The delay is kept in memory and starts again when the process restarts.
 
 ## Kubernetes deployment
 

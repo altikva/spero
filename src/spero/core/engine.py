@@ -20,6 +20,10 @@ only as far as its ``autonomy`` allows:
 ``policy.frozen`` is the global action freeze; nothing is applied while it is set.
 A target stopped on request (``spero stop``, see ``spero.core.stop``) is not probed,
 remediated or alerted on until it is started again.
+
+A target that reads as not ready can be given a delay (``unready_grace_s``): until
+it has stayed so for that long, readings are recorded and nothing else happens.
+A failed reading is not delayed.
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ from spero.core.breaker import BreakerState, BreakerStore, MemoryBreakerStore
 from spero.core.models import Autonomy, Policy, RemediationSpec, TargetPolicy
 from spero.core.stop import MemoryStopStore, StopState, StopStore
 from spero.probes import build_probe
+from spero.probes.base import NOT_READY
 from spero.providers.base import Provider
 from spero.providers.host import make_provider
 from spero.remediations import build_remediation
@@ -104,6 +109,7 @@ class Engine:
         breaker_store: BreakerStore | None = None,
         stop_store: StopStore | None = None,
         clock: Callable[[], float] = time.time,
+        delay_unready: bool = True,
     ) -> None:
         self.policy = policy
         self.provider_factory = provider_factory
@@ -115,6 +121,10 @@ class Engine:
         self.breaker_store: BreakerStore = breaker_store or MemoryBreakerStore()
         self.stop_store: StopStore = stop_store or MemoryStopStore()
         self.clock = clock
+        # False for a single cycle, which cannot wait out a delay.
+        self.delay_unready = delay_unready
+        # When each target was first read as not ready, until it reads healthy.
+        self._unready_since: dict[str, float] = {}
         self._failures: dict[str, int] = {}
         self._open_alerts: set[str] = set()
         # Targets whose last failure was not remediable (a port held by another
@@ -166,6 +176,7 @@ class Engine:
             return
         self._stopped.add(name)
         self._failures.pop(name, None)
+        self._unready_since.pop(name, None)
         self._conflicts.discard(name)
         why = f": {state.reason}" if state.reason else ""
         self._record(self._node(name), name, "stop", f"stopped on request{why}")
@@ -180,6 +191,7 @@ class Engine:
         if name in self._stopped:
             self._stopped.discard(name)
             self._failures.pop(name, None)
+            self._unready_since.pop(name, None)
             self._record(self._node(name), name, "stop", "started: supervision resumed")
 
     async def _stopped_outcome(self, target: TargetPolicy) -> TargetOutcome | None:
@@ -211,6 +223,7 @@ class Engine:
             )
             for name in change.removed:
                 self._failures.pop(name, None)
+                self._unready_since.pop(name, None)
                 self._conflicts.discard(name)
                 if name in self._open_alerts:
                     self._open_alerts.discard(name)
@@ -220,6 +233,7 @@ class Engine:
                         self._record(old[name].provider, name, "error", f"resolve failed: {exc}")
             for name in change.changed:
                 self._failures.pop(name, None)
+                self._unready_since.pop(name, None)
             self._stopped -= set(change.removed)
             self._retired = (self._retired | set(change.removed)) - set(new)
             self.policy = policy
@@ -268,6 +282,7 @@ class Engine:
 
         if result.healthy:
             self._failures[target.name] = 0
+            self._unready_since.pop(target.name, None)
             self._conflicts.discard(target.name)
             if target.name in self._open_alerts:
                 self._open_alerts.discard(target.name)
@@ -279,6 +294,22 @@ class Engine:
         stopped = await self._stopped_outcome(target)
         if stopped is not None:
             return stopped
+
+        grace = target.unready_grace_s
+        if grace is None:
+            grace = probe.default_unready_grace_s
+        if self.delay_unready and grace and result.state == NOT_READY:
+            now = self.clock()
+            waited = now - self._unready_since.setdefault(target.name, now)
+            if waited < grace:
+                self._record(
+                    node,
+                    target.name,
+                    "probe_fail",
+                    f"[waiting {waited:.0f}/{grace:g}s] {result.detail}",
+                )
+                failures = self._failures.get(target.name, 0)
+                return TargetOutcome(target.name, False, result.detail, failures)
 
         if not result.remediable:
             return await self._withhold(node, target, result.detail)

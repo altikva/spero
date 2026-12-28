@@ -87,6 +87,9 @@ class TargetPolicy(BaseModel):
     probe: ProbeSpec
     remediations: list[RemediationSpec] = Field(default_factory=list)
     breaker: BreakerSpec | None = None
+    # Seconds a target must read as not ready, without interruption, before it is
+    # acted on. Unset takes the probe's default.
+    unready_grace_s: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
     @field_validator("provider")
     @classmethod
@@ -106,7 +109,13 @@ class TargetPolicy(BaseModel):
         from spero.probes import build_probe
         from spero.remediations import build_remediation
 
-        build_probe(self.probe)  # raises on unknown type / bad params
+        probe = build_probe(self.probe)  # raises on unknown type / bad params
+        if self.unready_grace_s and not probe.reads_readiness:
+            raise ValueError(
+                f"target {self.name!r} sets unready_grace_s, which probe {self.probe.type!r} "
+                "does not support: it cannot tell 'not ready' from 'could not be read' "
+                "(remove it or set 0)"
+            )
         last = 0
         for spec in self.remediations:
             rem = build_remediation(spec)
