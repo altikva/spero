@@ -167,7 +167,9 @@ Use it for a server that stays in the foreground.
 ```
 
 `start` is split into arguments, without a shell. The process's output is appended to
-`log`, which is created readable by its owner only and is never rotated. A policy is
+`log`, which is created readable by its owner only and is never rotated. The process
+inherits Spero's whole environment, secrets included (`SPERO_DATABASE_URL`, alert
+channels, API keys); set `env_replace: true` to give it only what `env` lists. A policy is
 refused if `owned` and `owned-process` do not go together, if such a target has
 `remediations` (restarting is what the target means), or if it has no `breaker`.
 
@@ -285,6 +287,11 @@ first. The log warns at the first one dropped and again for every further 10,000
 with the total lost since the start. `GET /events` gives that total as `dropped`,
 and when a store that failed can be written again, one line says how many events
 were lost meanwhile.
+
+When `watch` or `top --store` stops, events still waiting for the store get one last
+try of at most 2 seconds, after the owned processes have ended. If the store does not
+take them, one line in the log says how many are lost. A process killed with SIGKILL
+cannot say anything, and loses them too.
 
 ## Kubernetes deployment
 

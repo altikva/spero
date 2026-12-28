@@ -15,7 +15,8 @@ The loop is just an asyncio event the caller sets to stop (SIGINT/SIGTERM in the
 When the engine has an owned provider, each ``owned`` target gets a task of its own
 in place of an interval job: it wakes as soon as the process exits, and twice a
 second to notice what another command changed (``spero stop``, ``start``,
-``reset``). On the way out every owned process is stopped.
+``reset``). On the way out every owned process is stopped, then the events still
+waiting for the store get one last try, bounded in time.
 """
 
 from __future__ import annotations
@@ -227,7 +228,6 @@ class _OwnedRunners:
             # A start that was under way when the first pass ran.
             await self.engine.close_owned()
         self._tasks.clear()
-        await self._persist()
 
 
 async def watch(
@@ -292,8 +292,12 @@ async def watch(
     finally:
         if scheduler.running:
             scheduler.shutdown(wait=False)
-        if owned is not None:
-            await owned.close()
+        try:
+            if owned is not None:
+                await owned.close()
+        finally:  # last, so that it includes how the owned processes ended
+            await engine.store_last(store_engine)
+            engine.report_lost()
 
 
 async def _stop_or_wake(stop: asyncio.Event, wake: asyncio.Event, timeout: float) -> bool:
