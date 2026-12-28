@@ -16,6 +16,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-28
+
 ### Fixed
 
 - **Crash-loop breaker with a store that cannot be written**: affects 0.6.0, when
@@ -287,7 +289,8 @@ A security-hardening and observability release from a full code audit.
 - **CLI** — `status`, `run`, `watch`, `heal`, `ask`, `diagnose`, `forecast`, `serve`.
 - **Control plane** — FastAPI app with `/health` and `/targets`.
 
-[Unreleased]: https://github.com/altikva/spero/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/altikva/spero/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/altikva/spero/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/altikva/spero/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/altikva/spero/releases/tag/v0.5.0
 [0.4.0]: https://github.com/altikva/spero/releases/tag/v0.4.0
