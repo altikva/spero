@@ -24,8 +24,9 @@ declares remediations.
 The `acting` overlay adds a second ClusterRole (`spero-remediator`) and binding
 on top of the base. It grants exactly the mutating verbs spero needs: patch
 deployments, get/patch/update deployments/scale, delete pods, patch
-ScaledObjects. It also grants coordination.k8s.io leases (get, create, update)
-for leader election, so only one replica acts at a time. The base never carries
+ScaledObjects. It also grants coordination.k8s.io leases (get, create, update),
+reserved for leader election, which spero does not implement yet: keep
+`replicas: 1`, because two replicas would both remediate. The base never carries
 mutating verbs: acting is always an explicit opt-in.
 
 ## Apply
@@ -71,8 +72,10 @@ live state over HTTP on port 8800: `/status` (per-target health and the last
 action), `/events` (recent probe and remediation events), `/objects/{target}`
 (the target's object as YAML), `/logs/{target}?tail=N` (the last N log lines of
 the target's pods), `/logs/{target}/stream` (a live `kubectl logs -f` SSE follow),
-and `/metrics` (Prometheus text: per-target health and failure counts). It serves
-store-less, so nothing is written under the read-only root filesystem.
+and `/metrics` (Prometheus text: per-target health and failure counts). Events
+stay in memory. Requested stops go to a small SQLite file in the `/tmp` scratch
+volume (`SPERO_DATABASE_URL`), so they survive a container restart but not a
+replaced pod; point the variable at a persistent database to keep them longer.
 
 Watch it from your laptop by port-forwarding to the pod, then pointing a local
 spero at it:
@@ -126,8 +129,8 @@ offline. To use it in-cluster, set the Deployment args to
 
 Spero runs as a plain always-on Deployment, not a Knative scale-to-zero service.
 A supervisor has to stay up: if it scaled to zero, nothing would be watching when
-a workload degrades. So `replicas: 1`, leader election guards against an
-accidental scaleup, and the pod is hardened (non-root, read-only root fs, all
+a workload degrades. So `replicas: 1` (do not raise it: nothing keeps two
+replicas from acting at once), and the pod is hardened (non-root, read-only root fs, all
 capabilities dropped, RuntimeDefault seccomp).
 
 Spero works standalone. With the `acting` overlay it can auto-remediate the

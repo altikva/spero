@@ -16,7 +16,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.6.0] - 2026-12-25
+## [0.6.0] - 2026-12-28
 
 ### Added
 
@@ -62,6 +62,16 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`spero serve` and `spero top` in a read-only directory**: both now keep
+  requested stops in the store, and exited at startup when the default
+  `spero.db` could not be created. They now warn and keep that state in memory.
+  A `SPERO_DATABASE_URL` that does not work is still an error, and so is
+  `spero top --store`. The Kubernetes manifests set it to the pod's `/tmp`.
+- **`process` probe when `pgrep` fails**: a missing `pgrep`, a refused process
+  list, a timeout or a lost connection was reported as "no process matching",
+  so an `auto` respawn could start a second copy of a live process. The target
+  now alerts as `unknown` and no remediation runs until the processes can be
+  listed again.
 - **`spero top` shares the crash-loop breaker state**: both local dashboards use
   the breaker store of the other commands, with or without `--store`. A tripped
   breaker shows as `tripped` and nothing is remediated, `spero reset` applies at
