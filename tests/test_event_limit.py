@@ -1,0 +1,237 @@
+# -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
+# __creation__ = 2026-12-28
+# __author__ = "jndjama (Joy Ndjama)"
+# __copyright__ = "Copyright 2026 ALTIKVA."
+# __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
+# -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
+# Description: Tests for the limit on the events kept in memory: what is dropped,
+#              what the log and the API say about it, and what `spero top` shows.
+
+"""Tests for the limit on the events kept in memory."""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from functools import partial
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine as SAEngine
+from sqlalchemy import event, select
+
+from _fakes import ScriptedProvider, systemd_handler
+from spero.api import create_app
+from spero.api.supervisor import Supervisor
+from spero.config import settings
+from spero.core import engine as engine_module
+from spero.core.engine import Engine
+from spero.core.policy import load_policy_str
+from spero.store import init_db, make_engine
+from spero.store.db import session_scope
+from spero.store.models import Event
+
+LIMIT = 10
+POLICY = """
+targets:
+  - name: web
+    probe: {type: systemd, params: {unit: nginx.service}}
+"""
+
+
+@pytest.fixture
+def limit(monkeypatch: pytest.MonkeyPatch) -> int:
+    monkeypatch.setattr(engine_module, "MAX_EVENTS", LIMIT)
+    return LIMIT
+
+
+@pytest.fixture
+def db(tmp_path: Path) -> SAEngine:
+    store = make_engine(f"sqlite:///{tmp_path / 'spero.db'}")
+    init_db(store)
+    return store
+
+
+def _engine() -> Engine:
+    provider = ScriptedProvider(systemd_handler(active=False))
+    return Engine(load_policy_str(POLICY), provider_factory=lambda _spec: provider)
+
+
+def _record(engine: Engine, first: int, last: int) -> None:
+    for i in range(first, last + 1):
+        engine._record("local", "web", "info", str(i))
+
+
+def _kept(engine: Engine) -> list[int]:
+    return [int(e.detail) for e in engine.events]
+
+
+def _stored(db: SAEngine) -> list[int]:
+    with session_scope(db) as session:
+        return [int(d) for d in session.scalars(select(Event.detail).order_by(Event.id))]
+
+
+def _losses(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "lost" in r.getMessage()]
+
+
+@contextmanager
+def _unwritable(db: SAEngine, during: Callable[[], None] | None = None) -> Iterator[None]:
+    """Fail every insert, running ``during`` while the write is under way."""
+
+    def fail(conn, cursor, statement, parameters, context, executemany) -> None:  # type: ignore[no-untyped-def]
+        if statement.startswith("INSERT"):
+            if during is not None:
+                during()
+            raise sqlite3.OperationalError("database or disk is full")
+
+    event.listen(db, "before_cursor_execute", fail)
+    try:
+        yield
+    finally:
+        event.remove(db, "before_cursor_execute", fail)
+
+
+def test_the_limit_is_ten_thousand() -> None:
+    engine = _engine()
+    _record(engine, 1, 10_001)
+    assert _kept(engine) == list(range(2, 10_002))
+    assert engine.dropped == 1
+
+
+async def test_without_a_store_the_newest_events_are_kept(
+    limit: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = _engine()
+    for _ in range(limit + 5):  # one probe_fail each, the target keeps failing
+        await engine.run_cycle()
+    assert [e.detail.split("]")[0] for e in engine.events] == [f"[{n}" for n in range(6, 16)]
+    assert engine.dropped == 5
+    assert _losses(caplog) == [
+        "too many events in memory: dropping the oldest, 1 lost since the start"
+    ]
+    assert caplog.records[-1].levelno == logging.WARNING
+
+
+def test_the_log_speaks_again_every_further_limit(
+    limit: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = _engine()
+    _record(engine, 1, limit + 3 * limit)
+    assert [int(line.split()[-5]) for line in _losses(caplog)] == [1, 11, 21]
+
+
+async def test_kept_events_are_stored_in_order_once_the_store_is_back(
+    limit: int, db: SAEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = _engine()
+    with _unwritable(db):
+        _record(engine, 1, 6)
+        await engine.persist(db)
+        _record(engine, 7, 14)
+        await engine.persist(db)
+    await engine.persist(db)
+    assert _stored(db) == list(range(5, 15))
+    assert engine.events == []
+    assert engine.dropped == 4
+    assert _losses(caplog)[-1] == "events can be stored again: 4 lost meanwhile"
+
+
+async def test_events_recorded_during_a_failed_write_count_against_the_limit(
+    limit: int, db: SAEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = _engine()
+    _record(engine, 1, 8)
+    with _unwritable(db, during=lambda: _record(engine, 9, 13)):
+        await engine.persist(db)
+    assert _kept(engine) == list(range(4, 14))
+    assert engine.dropped == 3
+    await engine.persist(db)
+    assert _stored(db) == list(range(4, 14))
+    assert _losses(caplog)[-1] == "events can be stored again: 3 lost meanwhile"
+
+
+async def test_each_outage_reports_its_own_losses(
+    limit: int, db: SAEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = _engine()
+    for first in (1, 101):
+        _record(engine, first, first + 3)
+        with _unwritable(db):
+            await engine.persist(db)
+            _record(engine, first + 4, first + 11)
+        await engine.persist(db)
+    assert [line for line in _losses(caplog) if "meanwhile" in line] == [
+        "events can be stored again: 2 lost meanwhile",
+        "events can be stored again: 2 lost meanwhile",
+    ]
+    assert engine.dropped == 4
+
+
+async def test_a_writable_store_loses_nothing(
+    limit: int, db: SAEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = _engine()
+    for start in range(1, 4 * limit, limit):
+        _record(engine, start, start + limit - 1)
+        await engine.persist(db)
+    assert _stored(db) == list(range(1, 4 * limit + 1))
+    assert engine.dropped == 0
+    assert _losses(caplog) == []
+
+
+def test_events_since_goes_on_once_the_limit_is_reached(limit: int) -> None:
+    engine = _engine()
+    _record(engine, 1, limit)
+    events, seen = engine.events_since(0)
+    assert len(events) == limit
+    _record(engine, limit + 1, limit + 2)
+    events, seen = engine.events_since(seen)
+    assert [e.detail for e in events] == ["11", "12"]
+    assert engine.events_since(seen) == ([], seen)
+    _record(engine, 13, 40)  # more than the limit since the last read
+    events, seen = engine.events_since(seen)
+    assert [int(e.detail) for e in events] == list(range(31, 41))
+
+
+def test_api_reports_what_was_dropped(limit: int) -> None:
+    supervisor = Supervisor(load_policy_str(POLICY))
+    api = TestClient(create_app(supervisor=supervisor))  # no `with`: nothing is probed
+    assert api.get("/events").json() == {"events": [], "dropped": 0}
+    _record(supervisor.engine, 1, limit + 3)
+    body = api.get("/events", params={"limit": 10**30}).json()
+    assert [e["detail"] for e in body["events"]] == [str(i) for i in range(4, 14)]
+    assert body["events"][0] == {"node": "local", "target": "web", "kind": "info", "detail": "4"}
+    assert body["dropped"] == 3
+
+
+async def test_top_still_shows_new_events_at_the_limit(
+    limit: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("textual")
+    from textual.widgets import RichLog
+
+    from spero import tui
+
+    provider = ScriptedProvider(systemd_handler(active=True))
+    monkeypatch.setattr(tui, "Engine", partial(Engine, provider_factory=lambda _spec: provider))
+    monkeypatch.setattr(tui, "MAX_EVENTS", limit)
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{tmp_path / 'spero.db'}")
+
+    app = tui.SperoTopApp(load_policy_str(POLICY), interval=999, store=False)
+    async with app.run_test() as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        log = app.query_one("#events", RichLog)
+
+        def shown() -> list[str]:
+            return [line.text.split()[-1] for line in log.lines]
+
+        for first, last in ((1, limit), (11, 12), (13, 13)):
+            _record(app.engine, first, last)
+            app._drain_events()
+            await pilot.pause()
+            assert shown() == [str(i) for i in range(last - limit + 1, last + 1)]

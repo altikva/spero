@@ -30,7 +30,7 @@ from textual.widgets import DataTable, Footer, RichLog, Static, TextArea
 from textual.worker import Worker
 
 from spero import __version__
-from spero.core.engine import ActionStatus, Engine
+from spero.core.engine import MAX_EVENTS, ActionStatus, Engine
 from spero.core.models import Policy, RemediationSpec, TargetPolicy
 from spero.store.state import open_state_store
 from spero.ui import BANNER as _BANNER
@@ -167,7 +167,7 @@ class SperoTopApp(App[None]):
         yield Static(_BANNER, id="banner")
         yield Static(id="status")
         yield DataTable(id="targets", cursor_type="row", zebra_stripes=True)
-        yield RichLog(id="events", markup=True, highlight=False, wrap=True)
+        yield RichLog(id="events", markup=True, highlight=False, wrap=True, max_lines=MAX_EVENTS)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -231,12 +231,9 @@ class SperoTopApp(App[None]):
 
     def _drain_events(self) -> None:
         log = self.query_one("#events", RichLog)
-        events = self.engine.events
-        if self._event_cursor > len(events):  # store flush reset the buffer
-            self._event_cursor = 0
-        for e in events[self._event_cursor :]:
+        events, self._event_cursor = self.engine.events_since(self._event_cursor)
+        for e in events:
             log.write(f"[dim]{e.target}[/] [{_event_style(e.kind)}]{e.kind}[/] {e.detail}")
-        self._event_cursor = len(events)
 
     def _update_status(self) -> None:
         flags = []
@@ -412,7 +409,7 @@ class SperoRemoteApp(App[None]):
         yield Static(_BANNER, id="banner")
         yield Static(id="status")
         yield DataTable(id="targets", cursor_type="row", zebra_stripes=True)
-        yield RichLog(id="events", markup=True, highlight=False, wrap=True)
+        yield RichLog(id="events", markup=True, highlight=False, wrap=True, max_lines=MAX_EVENTS)
         yield Footer()
 
     def on_mount(self) -> None:

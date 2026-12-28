@@ -33,6 +33,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- At most 10,000 events are kept in memory; the list had no limit. The oldest are
+  dropped first, the log says how many were lost, and `GET /events` gains a
+  `dropped` field. The event panel of `spero top` keeps at most 10,000 lines.
 - `elpio-service` targets now wait 20 s by default. At the default 30 s interval, a
   real outage alerts at the second reading, 30 s later than before. Set
   `unready_grace_s: 0` to alert at once.
