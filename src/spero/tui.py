@@ -190,6 +190,9 @@ class SperoTopApp(App[None]):
         self.set_interval(self.interval, self._tick)
         self._tick()  # first cycle immediately
 
+    async def on_unmount(self) -> None:
+        await self.engine.store_last(self.store_engine)
+
     def _tick(self) -> None:
         self.run_worker(self._cycle(), exclusive=True, group="cycle")
 
@@ -378,7 +381,9 @@ class SperoTopApp(App[None]):
 def run_top_app(policy_obj: object, *, interval: float, store: bool) -> None:
     """Run the Textual dashboard (blocking; Textual owns its own event loop)."""
     assert isinstance(policy_obj, Policy)
-    SperoTopApp(policy_obj, interval=interval, store=store).run()
+    app = SperoTopApp(policy_obj, interval=interval, store=store)
+    app.run()
+    app.engine.report_lost()  # not before: the screen would swallow it
 
 
 class SperoRemoteApp(App[None]):

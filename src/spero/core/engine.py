@@ -39,7 +39,9 @@ supervised and touch nothing.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -70,6 +72,44 @@ ProviderFactory = Callable[[str], Provider]
 # How many events are kept in memory until a store takes them. The oldest are
 # dropped first, about 1 KB each.
 MAX_EVENTS = 10_000
+# How long a stop waits for the store to take the last events. Short: it comes on
+# top of stopping the owned processes, and a service manager soon kills what is
+# slow to leave (20 s in the systemd unit provided, 10 s for Docker).
+LAST_WRITE_S = 2.0
+
+
+class _GivenUp(Exception):
+    """The process is stopping and has already counted this batch as lost."""
+
+
+async def _in_daemon_thread(work: Callable[[], None]) -> None:
+    """Run ``work`` in a thread that cannot keep the process from ending.
+
+    The threads of ``asyncio.to_thread`` are waited for at exit, however long a
+    store takes to answer.
+    """
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future[None] = loop.create_future()
+
+    def settle(error: BaseException | None) -> None:
+        if done.done():  # the caller was cancelled
+            return
+        if error is None:
+            done.set_result(None)
+        else:
+            done.set_exception(error)
+
+    def run() -> None:
+        error: BaseException | None = None
+        try:
+            work()
+        except BaseException as exc:
+            error = exc
+        with contextlib.suppress(RuntimeError):  # the loop is closed: nobody waits
+            loop.call_soon_threadsafe(settle, error)
+
+    threading.Thread(target=run, name="spero-events", daemon=True).start()
+    await done
 
 
 async def deny_all(target: TargetPolicy, spec: RemediationSpec) -> bool:
@@ -194,6 +234,10 @@ class Engine:
         self._flushes: set[asyncio.Task[None]] = set()
         self._queued_flush: asyncio.Task[None] | None = None
         self._flush_upto = 0
+        # The batch being written, neither in the list nor in the store yet.
+        self._writing: list[Event] = []
+        self._given_up = threading.Event()
+        self._lost_at_stop = 0
 
     @property
     def events(self) -> list[Event]:
@@ -874,6 +918,42 @@ class Engine:
             flush.add_done_callback(self._flushes.discard)
         await asyncio.shield(flush)
 
+    async def store_last(self, store_engine: object, timeout: float | None = LAST_WRITE_S) -> None:
+        """Try once more to store what is waiting, before the process stops.
+
+        Gives up after ``timeout`` seconds (None: when the store itself does) and
+        counts what is left as lost. Call ``report_lost`` next to log it.
+        """
+        if not isinstance(store_engine, SAEngine):
+            return
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else loop.time() + timeout
+        while self._events or self._writing:
+            last = asyncio.create_task(self.persist(store_engine))
+            left = None if deadline is None else max(0.0, deadline - loop.time())
+            _, pending = await asyncio.wait({last}, timeout=left)
+            if pending or self._persist_failing:
+                last.cancel()
+                break
+        lost = len(self._writing) + len(self._events)
+        if not lost:
+            return
+        self._given_up.set()
+        for flush in self._flushes:
+            flush.cancel()
+        self._events, self._writing = [], []
+        self._dropped += lost
+        self._lost_at_stop += lost
+
+    def report_lost(self) -> None:
+        """Log how many events the stop lost, if any."""
+        if self._lost_at_stop:
+            logger.error(
+                "stopped before the store could take the last events: %d lost, %d since the start",
+                self._lost_at_stop,
+                self._dropped,
+            )
+
     async def _flush(self, store_engine: SAEngine) -> None:
         """Write one batch of events, or put it back.
 
@@ -888,15 +968,20 @@ class Engine:
             if take <= 0:
                 return
             batch, self._events = self._events[:take], self._events[take:]
+            self._writing = batch
             dropped_before = self._dropped
 
             def _write() -> None:
                 with session_scope(store_engine) as session:
                     session.add_all(batch)
+                    session.flush()
+                    if self._given_up.is_set():  # keep the number reported true
+                        raise _GivenUp
 
             try:
-                await asyncio.to_thread(_write)
+                await _in_daemon_thread(_write)
             except Exception as exc:
+                self._writing = []
                 self._events[:0] = batch  # in-place prepend preserves order
                 if not self._persist_failing:
                     self._dropped_before_failure = dropped_before
@@ -909,6 +994,7 @@ class Engine:
                 self._persist_failing = True
                 self._enforce_limit()  # events were recorded during the write
             else:
+                self._writing = []
                 if self._persist_failing:
                     logger.warning(
                         "events can be stored again: %d lost meanwhile",

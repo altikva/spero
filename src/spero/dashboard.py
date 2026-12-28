@@ -272,6 +272,9 @@ async def run_top(policy_obj: object, *, interval: float, store: bool) -> None:
                 await _wait_first([stop, wake], timeout=None if state.paused else interval)
     finally:
         _stop_keyreader(loop, fd)
+        if store:
+            await engine.store_last(db.engine)
+            engine.report_lost()
 
 
 async def run_top_remote(url: str, *, interval: float, token: str = "") -> None:

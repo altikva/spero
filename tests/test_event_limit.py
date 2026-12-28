@@ -5,7 +5,8 @@
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
 # Description: Tests for the events kept in memory: the limit, what the log and the
-#              API say about it, cancelled writes and what `spero top` shows.
+#              API say about it, cancelled writes, the last write when the process
+#              stops and what `spero top` shows.
 
 """Tests for the events kept in memory."""
 
@@ -13,8 +14,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sqlite3
+import subprocess
+import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import partial
@@ -30,8 +35,9 @@ from spero.api import create_app
 from spero.api.supervisor import Supervisor
 from spero.config import settings
 from spero.core import engine as engine_module
-from spero.core.engine import Engine
+from spero.core.engine import LAST_WRITE_S, Engine
 from spero.core.policy import load_policy_str
+from spero.core.watch import watch
 from spero.store import init_db, make_engine, recent_events
 from spero.store.db import session_scope
 from spero.store.models import Event
@@ -71,9 +77,13 @@ def _kept(engine: Engine) -> list[int]:
     return [int(e.detail) for e in engine.events]
 
 
-def _stored(db: SAEngine) -> list[int]:
+def _details(db: SAEngine) -> list[str]:
     with session_scope(db) as session:
-        return [int(d) for d in session.scalars(select(Event.detail).order_by(Event.id))]
+        return list(session.scalars(select(Event.detail).order_by(Event.id)))
+
+
+def _stored(db: SAEngine) -> list[int]:
+    return [int(d) for d in _details(db)]
 
 
 def _losses(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -368,3 +378,185 @@ async def test_fallback_top_with_a_writable_store_shows_the_events_it_stores(
     # The first frame is painted before any check, then one per refresh.
     assert painted == [[], ["[1"], ["[1", "[2"]]
     assert len(recent_events(make_engine(settings.database_url))) == 2
+
+
+# -- the last write, when the process stops ----------------------------------
+
+
+@contextmanager
+def _locked(db: SAEngine) -> Iterator[None]:
+    """Another program holds the database: a write waits, then fails after 5 s."""
+    other = sqlite3.connect(str(db.url.database), isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    finally:
+        other.execute("ROLLBACK")
+        other.close()
+
+
+def _stop_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("stopped before")]
+
+
+async def _stopped_watch(engine: Engine, db: SAEngine | None) -> float:
+    """Run ``watch`` on a policy already told to stop. Returns how long it took."""
+    stop = asyncio.Event()
+    stop.set()
+    start = time.monotonic()
+    await watch(engine, load_policy_str("targets: []"), store_engine=db, stop=stop)
+    return time.monotonic() - start
+
+
+async def test_a_stop_says_how_many_events_the_store_did_not_take(
+    db: SAEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = _engine()
+    _record(engine, 1, 3)
+    await engine.persist(db)
+    _record(engine, 4, 8)
+    with _unwritable(db):
+        await _stopped_watch(engine, db)
+    assert _stop_lines(caplog) == [
+        "stopped before the store could take the last events: 5 lost, 5 since the start"
+    ]
+    assert caplog.records[-1].levelno == logging.ERROR
+    assert _stored(db) == [1, 2, 3]
+
+
+async def test_events_lost_at_the_stop_add_to_those_dropped_before(
+    limit: int, db: SAEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = _engine()
+    _record(engine, 1, limit + 4)
+    with _unwritable(db):
+        await _stopped_watch(engine, db)
+    assert _stop_lines(caplog) == [
+        "stopped before the store could take the last events: 10 lost, 14 since the start"
+    ]
+    assert engine.dropped == 14
+
+
+async def test_a_store_back_before_the_stop_takes_everything(
+    db: SAEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = _engine()
+    _record(engine, 1, 5)
+    with _unwritable(db):
+        await engine.persist(db)
+    await _stopped_watch(engine, db)
+    assert _stored(db) == [1, 2, 3, 4, 5]
+    assert engine.dropped == 0
+    assert _stop_lines(caplog) == []
+
+
+async def test_a_blocked_store_does_not_hold_the_stop(
+    db: SAEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = _engine()
+    _record(engine, 1, 4)
+    with _locked(db):
+        writing = asyncio.create_task(engine.persist(db))
+        await asyncio.sleep(0.2)
+        _record(engine, 5, 7)  # four being written, three waiting behind them
+        took = await _stopped_watch(engine, db)
+        writing.cancel()
+    assert LAST_WRITE_S <= took < LAST_WRITE_S + 1
+    assert _stop_lines(caplog) == [
+        "stopped before the store could take the last events: 7 lost, 7 since the start"
+    ]
+    # The write under way now gets its lock: it must not store what was counted lost.
+    for thread in threading.enumerate():
+        if thread.name == "spero-events":
+            await asyncio.to_thread(thread.join, 6)
+    assert _stored(db) == []
+
+
+async def test_a_slow_store_that_answers_in_time_loses_nothing(
+    db: SAEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = _engine()
+    _record(engine, 1, 4)
+    with _held(db, fail=False) as (started, release):
+        writing = asyncio.create_task(engine.persist(db))
+        assert await asyncio.to_thread(started.wait, 5)
+        _record(engine, 5, 7)
+        asyncio.get_running_loop().call_later(0.3, release.set)
+        await _stopped_watch(engine, db)
+        await writing
+    assert _stored(db) == [1, 2, 3, 4, 5, 6, 7]
+    assert _stop_lines(caplog) == []
+
+
+async def test_a_stop_without_a_store_says_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    engine = _engine()
+    _record(engine, 1, 5)
+    await _stopped_watch(engine, None)
+    assert len(engine.events) == 5
+    assert engine.dropped == 0
+    assert caplog.records == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="stops the process with SIGTERM")
+def test_the_process_ends_while_the_store_is_blocked(db: SAEngine, tmp_path: Path) -> None:
+    checks = tmp_path / "checks"
+    script = tmp_path / "probe.sh"
+    script.write_text(f"echo x >> {checks}\nexit 1\n")
+    policy = tmp_path / "policy.yaml"
+    policy.write_text(
+        "targets:\n  - name: web\n"
+        f'    probe: {{type: command, interval: 1, params: {{command: "sh {script}"}}}}\n'
+    )
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "from spero.cli import app; app()",
+            "watch",
+            "--policy",
+            str(policy),
+        ],
+        env={**os.environ, "SPERO_DATABASE_URL": str(db.url)},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 20
+        while not _details(db) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        with _locked(db):
+            time.sleep(1.5)
+            process.terminate()
+            start = time.monotonic()
+            output, _ = process.communicate(timeout=15)
+            took = time.monotonic() - start
+    finally:
+        process.kill()
+    assert process.returncode == 0
+    assert took < LAST_WRITE_S + 2
+    lost = int(output.split("last events: ")[1].split()[0])
+    assert lost >= 1
+    assert len(_details(db)) + lost == len(checks.read_text().split())
+
+
+async def test_top_reports_what_it_lost_once_the_screen_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    pytest.importorskip("textual")
+    from spero import tui
+
+    provider = ScriptedProvider(systemd_handler(active=False))
+    monkeypatch.setattr(tui, "Engine", partial(Engine, provider_factory=lambda _spec: provider))
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{tmp_path / 'spero.db'}")
+    app = tui.SperoTopApp(load_policy_str(POLICY), interval=999, store=True)
+    assert app.store_engine is not None
+    with _unwritable(app.store_engine):
+        async with app.run_test() as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+    assert _stop_lines(caplog) == []
+    app.engine.report_lost()
+    assert _stop_lines(caplog) == [
+        "stopped before the store could take the last events: 1 lost, 1 since the start"
+    ]
