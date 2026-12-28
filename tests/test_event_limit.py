@@ -32,7 +32,7 @@ from spero.config import settings
 from spero.core import engine as engine_module
 from spero.core.engine import Engine
 from spero.core.policy import load_policy_str
-from spero.store import init_db, make_engine
+from spero.store import init_db, make_engine, recent_events
 from spero.store.db import session_scope
 from spero.store.models import Event
 
@@ -316,3 +316,55 @@ async def test_callers_of_a_slow_store_share_the_next_flush(db: SAEngine) -> Non
         await asyncio.gather(*engine._flushes)
     assert _stored(db) == list(range(1, 9))
     assert _kept(engine) == [9]
+
+
+async def test_top_with_a_writable_store_shows_the_events_it_stores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("textual")
+    from textual.widgets import RichLog
+
+    from spero import tui
+
+    provider = ScriptedProvider(systemd_handler(active=False))
+    monkeypatch.setattr(tui, "Engine", partial(Engine, provider_factory=lambda _spec: provider))
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{tmp_path / 'spero.db'}")
+
+    app = tui.SperoTopApp(load_policy_str(POLICY), interval=999, store=True)
+    async with app.run_test() as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        shown = "".join(line.text for line in app.query_one("#events", RichLog).lines)
+        assert "probe_fail" in shown
+        assert len(recent_events(app.store_engine)) == 1
+        assert app.engine.events == []
+
+
+async def test_fallback_top_with_a_writable_store_shows_the_events_it_stores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from spero import dashboard
+
+    provider = ScriptedProvider(systemd_handler(active=False))
+    monkeypatch.setattr(
+        dashboard, "Engine", partial(Engine, provider_factory=lambda _spec: provider)
+    )
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{tmp_path / 'spero.db'}")
+    painted: list[list[str]] = []
+    render = dashboard._render_top
+
+    def capture(policy, outcomes, events, paused=False):  # type: ignore[no-untyped-def]
+        painted.append([e.detail.split("]")[0] for e in events])
+        return render(policy, outcomes, events, paused)
+
+    async def refresh_twice(events: list[asyncio.Event], timeout: float | None) -> None:
+        if len(painted) == 3:
+            events[0].set()
+
+    monkeypatch.setattr(dashboard, "_render_top", capture)
+    monkeypatch.setattr(dashboard, "_wait_first", refresh_twice)
+    await dashboard.run_top(load_policy_str(POLICY), interval=999, store=True)
+
+    # The first frame is painted before any check, then one per refresh.
+    assert painted == [[], ["[1"], ["[1", "[2"]]
+    assert len(recent_events(make_engine(settings.database_url))) == 2

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -43,6 +44,10 @@ _TOP_KEYS = (
     "[bold]q[/] quit   [bold]p[/] pause   [bold]r[/] refresh   "
     "[bold]a[/] approve gated   [bold]f[/] toggle freeze"
 )
+
+
+# Lines of the local dashboard's event panel.
+_FEED_EVENTS = 12
 
 
 def _now() -> str:
@@ -95,7 +100,7 @@ def _render_top(
     feed = (
         "\n".join(
             f"[dim]{e.target}[/] [{event_style(e.kind)}]{e.kind}[/] {e.detail}"
-            for e in events[-12:]
+            for e in events[-_FEED_EVENTS:]
         )
         or "[dim]no events yet[/]"
     )
@@ -236,6 +241,10 @@ async def run_top(policy_obj: object, *, interval: float, store: bool) -> None:
         _handle_key(ch, state, policy_obj)
         wake.set()
 
+    # The panel keeps its own tail: storing the events empties the engine's list.
+    feed: deque[Event] = deque(maxlen=_FEED_EVENTS)
+    seen = 0
+
     fd = _start_keyreader(loop, _dispatch)
     try:
         initial: RenderableType = _render_top(policy_obj, [], [])
@@ -251,10 +260,12 @@ async def run_top(policy_obj: object, *, interval: float, store: bool) -> None:
                         if o.stopped
                         or (o.action is not None and o.action.status is ActionStatus.applied)
                     }
+                    fresh, seen = engine.events_since(seen)
+                    feed.extend(fresh)
                     if store:
                         await engine.persist(db.engine)
                 live.update(
-                    _render_top(policy_obj, state.outcomes, engine.events, state.paused),
+                    _render_top(policy_obj, state.outcomes, list(feed), state.paused),
                     refresh=True,
                 )
                 wake.clear()
