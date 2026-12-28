@@ -78,6 +78,8 @@ spero run --ai-approve             # agentic: the model decides gated remediatio
 spero watch                        # supervise continuously, each target on its interval
 spero top                          # live k9s-style dashboard (needs the tui extra)
 spero heal nginx                   # probe one target, walk its remediations interactively
+spero stop nginx --reason upgrade  # stop supervising on purpose (no probe, fix or alert)
+spero start nginx                  # supervise it again
 spero ask "what flapped today?"    # natural-language query over the event history
 spero diagnose nginx               # LLM root-cause sketch for a target
 spero forecast disk-root           # predictive: when a disk crosses a threshold
@@ -150,12 +152,17 @@ configure email (SMTP with optional STARTTLS + login), a generic JSON webhook
 (`SPERO_ALERT_WEBHOOK_URL`), or Slack (`SPERO_SLACK_WEBHOOK_URL`). The channel is
 used by `run`, `watch`, `serve`, and the dial-home `agent`.
 
+While elpio is being upgraded, an `ElpioService` can report not ready for a few
+seconds although it still answers. A short alert followed by "recovered" is expected
+then; an alert that stays open is a real failure.
+
 ## Kubernetes deployment
 
 Run spero in-cluster with the Kustomize manifests in `deploy/k8s/`: a supervise-only
 `base` (read RBAC, always-on Deployment, default-deny NetworkPolicy) and an `acting`
-overlay that opts into remediation with exactly the mutating verbs it needs plus
-leader-election leases. The image runs non-root with a read-only root filesystem.
+overlay that opts into remediation with exactly the mutating verbs it needs. Keep one
+replica: there is no leader election yet. The image runs non-root with a read-only root
+filesystem.
 See [deploy/k8s/README.md](./deploy/k8s/README.md).
 
 ## Data egress and privacy

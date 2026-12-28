@@ -37,6 +37,9 @@ STATUS_STYLE = {
     ActionStatus.suggested: "cyan",
     ActionStatus.awaiting_approval: "magenta",
     ActionStatus.waiting: "dim",
+    ActionStatus.tripped: "bold red",
+    ActionStatus.backoff: "yellow",
+    ActionStatus.withheld: "bold magenta",
 }
 
 # Target-grid column headers, in order.
@@ -44,7 +47,11 @@ COLUMNS = ("Target", "Provider", "Probe", "Health", "Fails", "Action", "Detail")
 
 
 def event_style(kind: str) -> str:
-    """rich color for an event kind (probe_fail/remediation/error/info)."""
-    return {"probe_fail": "red", "remediation": "yellow", "error": "red", "info": "green"}.get(
-        kind, "dim"
-    )
+    """rich color for an event kind (probe_fail/conflict/remediation/error/info)."""
+    return {
+        "probe_fail": "red",
+        "conflict": "magenta",
+        "remediation": "yellow",
+        "error": "red",
+        "info": "green",
+    }.get(kind, "dim")

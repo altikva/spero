@@ -10,14 +10,19 @@
 #              sign otherwise. A signature is a comment carrying the exact
 #              phrase from CLA.md, on this PR or any earlier one in the repo.
 #
-# pull_request_target runs this file from main, never from the PR, and the job
-# never checks out PR code, so a fork cannot change what the check does. All
-# PR data is read through the API inside the script; nothing reaches a shell.
+# GitHub blocks pull_request_target on public repositories by default, so the
+# check no longer uses it. cla-request.yml runs on pull_request with no
+# permission at all and does nothing; its completion triggers this file through
+# workflow_run, which runs from the default branch, never from the PR, and
+# holds the write token. The job never checks out PR code and reads no
+# artifact: the pull request is found through the API from the head commit of
+# the triggering run, and nothing reaches a shell.
 name: cla
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: [cla-request]
+    types: [completed]
   issue_comment:
     types: [created]
 
@@ -28,15 +33,15 @@ permissions:
   statuses: write
 
 concurrency:
-  group: cla-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: cla-${{ github.event.workflow_run.head_sha || github.event.issue.number }}
 
 jobs:
   cla:
     # Bots (Dependabot) do not sign. On comments, only react to a signature
     # posted on a pull request.
     if: >-
-      (github.event_name == 'pull_request_target'
-        && github.event.pull_request.user.type != 'Bot')
+      (github.event_name == 'workflow_run'
+        && github.event.workflow_run.event == 'pull_request')
       || (github.event_name == 'issue_comment'
         && github.event.issue.pull_request
         && contains(github.event.comment.body, 'I hereby sign it'))
@@ -50,7 +55,25 @@ jobs:
             const EXEMPT = new Set(['joy-software']);
             const MARKER = '<!-- spero-cla-check -->';
             const { owner, repo } = context.repo;
-            const number = context.payload.pull_request?.number ?? context.payload.issue.number;
+            // From a comment the number is the issue's. From workflow_run it is
+            // looked up: the open pull request whose head is the commit of the
+            // triggering run, in the repository and branch that run names.
+            let number = context.payload.issue?.number;
+            if (!number) {
+              const run = context.payload.workflow_run;
+              const head = `${run.head_repository.owner.login}:${run.head_branch}`;
+              const open = await github.paginate(github.rest.pulls.list, {
+                owner, repo, state: 'open', head, per_page: 100,
+              });
+              const match = open.filter((p) => p.head.sha === run.head_sha);
+              if (match.length !== 1) {
+                core.notice(`no single open pull request for ${run.head_sha} (${match.length} found): nothing to check`);
+                return;
+              }
+              // Bots sign nothing: the status is set for them all the same,
+              // through the exemption below.
+              number = match[0].number;
+            }
             const claUrl = `https://github.com/${owner}/${repo}/blob/main/CLA.md`;
 
             const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });

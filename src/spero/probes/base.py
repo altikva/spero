@@ -19,8 +19,18 @@ from spero.providers.base import Provider
 
 @dataclass(slots=True)
 class ProbeResult:
+    """What a probe saw.
+
+    ``state`` names the probe-specific state when a probe has more than "up" and
+    "down" to say (the port probe: ``free``, ``held_expected``, ``held_other``).
+    ``remediable`` is false when the failure is one no remediation may act on:
+    the engine then alerts and records a ``conflict`` event, and runs nothing.
+    """
+
     healthy: bool
     detail: str = ""
+    state: str = ""
+    remediable: bool = True
 
 
 class Probe(ABC):

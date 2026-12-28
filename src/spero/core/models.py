@@ -46,11 +46,47 @@ class RemediationSpec(BaseModel):
     max_attempts: int = 2
 
 
+class BackoffSpec(BaseModel):
+    """Delay between restarts inside the breaker window: after the first restart
+    the next remediation waits ``initial_s``, then ``initial_s * factor``, and so
+    on, never more than ``max_s``."""
+
+    initial_s: float = Field(gt=0)
+    factor: float = Field(default=2.0, ge=1)
+    max_s: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _max_not_below_initial(self) -> BackoffSpec:
+        if self.max_s < self.initial_s:
+            raise ValueError("backoff.max_s must be at least backoff.initial_s")
+        return self
+
+    def delay_after(self, restarts: int) -> float:
+        """Wait required once ``restarts`` restarts sit inside the window."""
+        if restarts < 1:
+            return 0.0
+        try:
+            return min(self.initial_s * self.factor ** (restarts - 1), self.max_s)
+        except OverflowError:  # the power outgrew a float, so the cap applies
+            return self.max_s
+
+
+class BreakerSpec(BaseModel):
+    """Crash-loop breaker: after ``max_restarts`` successful remediations within
+    ``window_s`` seconds, the next failure trips it and remediation stops until a
+    human resets the target."""
+
+    max_restarts: int = Field(ge=1)
+    window_s: int = Field(ge=1)
+    backoff: BackoffSpec | None = None
+
+
 class TargetPolicy(BaseModel):
     name: str
     provider: str = "local"  # "local" or "ssh:[user@]host[:port]"
     probe: ProbeSpec
     remediations: list[RemediationSpec] = Field(default_factory=list)
+    breaker: BreakerSpec | None = None
 
     @field_validator("provider")
     @classmethod
@@ -74,6 +110,11 @@ class TargetPolicy(BaseModel):
         last = 0
         for spec in self.remediations:
             rem = build_remediation(spec)
+            if getattr(rem, "env", None) is not None and self.provider != "local":
+                raise ValueError(
+                    f"remediation {spec.type!r} sets env, which only the 'local' provider "
+                    f"supports (target {self.name!r} uses {self.provider!r})"
+                )
             if getattr(rem, "destructive", False) and spec.autonomy is Autonomy.auto:
                 raise ValueError(
                     f"remediation {spec.type!r} is destructive; autonomy 'auto' is not allowed "
