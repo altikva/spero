@@ -326,7 +326,18 @@ async def _run_watch(
     reloader = None
     reload_now = asyncio.Event()
     if policy_path is not None:
-        reloader = PolicyReloader(policy_path, on_change=reload_on_change)
+        # Without a store at startup, stops and breaker restarts stay in memory,
+        # out of reach of the commands an owned target is driven with. Opening one
+        # now would mean carrying that state over, so such a reload is refused.
+        def _refuse(new: Policy) -> str | None:
+            if stops is None and any(t.provider == OWNED for t in new.targets):
+                return (
+                    "owned targets need the state store, which --no-store did not open "
+                    "at startup: restart `spero watch` to supervise them"
+                )
+            return None
+
+        reloader = PolicyReloader(policy_path, on_change=reload_on_change, refuse=_refuse)
         # No SIGHUP on Windows: the file watch is the only reload path there.
         with contextlib.suppress(NotImplementedError, AttributeError, ValueError):
             loop.add_signal_handler(signal.SIGHUP, reload_now.set)

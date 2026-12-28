@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import yaml
@@ -42,11 +43,21 @@ class PolicyReloader:
     in a row: a file written through a shell redirection is truncated first, and a
     truncated YAML list can still validate with fewer targets. An empty file is
     rejected for the same reason. ``poll(force=True)`` (SIGHUP) reads at once.
+
+    ``refuse`` lets the running supervisor turn down a valid policy it cannot
+    apply: it returns why, or None to accept.
     """
 
-    def __init__(self, path: str | Path, *, on_change: bool = False) -> None:
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        on_change: bool = False,
+        refuse: Callable[[Policy], str | None] | None = None,
+    ) -> None:
         self.path = Path(path)
         self.on_change = on_change
+        self.refuse = refuse
         self._loaded = self._signature()  # what the running policy was read from
         self._seen = self._loaded  # what the previous poll saw
 
@@ -71,10 +82,14 @@ class PolicyReloader:
             text = self.path.read_text()
             if not text.strip():
                 raise PolicyReloadError(f"{self.path} is empty")
-            return load_policy_str(text)
+            policy = load_policy_str(text)
         except yaml.MarkedYAMLError as exc:
             # The full text quotes the offending line, which may hold a secret.
             where = f" at line {exc.problem_mark.line + 1}" if exc.problem_mark else ""
             raise PolicyReloadError(f"{self.path}: invalid YAML{where}: {exc.problem}") from exc
         except (OSError, yaml.YAMLError, ValidationError) as exc:
             raise PolicyReloadError(f"{self.path}: {exc}") from exc
+        why = self.refuse(policy) if self.refuse is not None else None
+        if why is not None:
+            raise PolicyReloadError(f"{self.path}: {why}")
+        return policy
