@@ -23,7 +23,6 @@ from datetime import datetime
 from typing import TYPE_CHECKING, ClassVar
 
 from rich.text import Text
-from sqlalchemy import Engine as SAEngine
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.screen import ModalScreen
@@ -33,9 +32,7 @@ from textual.worker import Worker
 from spero import __version__
 from spero.core.engine import ActionStatus, Engine
 from spero.core.models import Policy, RemediationSpec, TargetPolicy
-from spero.store.breaker import SQLBreakerStore
 from spero.store.state import open_state_store
-from spero.store.stop import SQLStopStore
 from spero.ui import BANNER as _BANNER
 from spero.ui import COLUMNS as _COLUMNS
 from spero.ui import STATUS_STYLE as _STATUS_STYLE
@@ -148,15 +145,15 @@ class SperoTopApp(App[None]):
         self.interval = interval
         # Stops and breaker state live in the store, --store or not. Asking for
         # --store makes the store mandatory.
-        db = _make_store_engine() if store else open_state_store()
+        db = open_state_store(required=store)
         self.engine = Engine(
             policy,
             approver=self._approve,
             approver_name="human",
-            stop_store=SQLStopStore(db) if db is not None else None,
-            breaker_store=SQLBreakerStore(db) if db is not None else None,
+            stop_store=db.stops,
+            breaker_store=db.breakers,
         )
-        self.store_engine = db if store else None
+        self.store_engine = db.engine if store else None
         self.paused = False
         self.approved: set[str] = set()
         self.latest: dict[str, object] = {}
@@ -375,15 +372,6 @@ class SperoTopApp(App[None]):
         from spero.core.inspect import stream_logs
 
         self.push_screen(FollowScreen(f"logs -f: {name}", lambda: stream_logs(target)))
-
-
-def _make_store_engine() -> SAEngine:
-    from spero.config import settings
-    from spero.store import init_db, make_engine
-
-    engine = make_engine(settings.database_url)
-    init_db(engine)
-    return engine
 
 
 def run_top_app(policy_obj: object, *, interval: float, store: bool) -> None:

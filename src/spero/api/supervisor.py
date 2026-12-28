@@ -22,6 +22,7 @@ import asyncio
 from collections.abc import AsyncIterator
 
 from spero.alerting.base import Alerter
+from spero.core.breaker import BreakerStore
 from spero.core.engine import Approver as ApproverType
 from spero.core.engine import Engine, TargetOutcome, deny_all
 from spero.core.models import Policy, TargetPolicy
@@ -41,9 +42,9 @@ class Supervisor:
         approver_name: str = "approver",
         alerter: Alerter | None = None,
         stop_store: StopStore | None = None,
+        breaker_store: BreakerStore | None = None,
     ) -> None:
         self.policy = policy
-        breaker_store = None
         if store_engine is not None:
             from sqlalchemy import Engine as SAEngine
 
@@ -51,7 +52,8 @@ class Supervisor:
             from spero.store.stop import SQLStopStore
 
             if isinstance(store_engine, SAEngine):
-                breaker_store = SQLBreakerStore(store_engine)
+                if breaker_store is None:
+                    breaker_store = SQLBreakerStore(store_engine)
                 if stop_store is None:
                     stop_store = SQLStopStore(store_engine)
         self.engine = Engine(

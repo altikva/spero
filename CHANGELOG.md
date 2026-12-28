@@ -30,6 +30,24 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   real outage alerts at the second reading, 30 s later than before. Set
   `unready_grace_s: 0` to alert at once.
 
+### Fixed
+
+- **Crash-loop breaker with a store that cannot be written**: affects 0.6.0, when
+  a target declares a `breaker` and the store exists but cannot be written (a
+  read-only file or directory). The store opened without error, each restart ran,
+  and counting it failed, so the breaker never tripped. `POST
+  /targets/{name}/stop` on `spero serve` failed the same way. Until you upgrade,
+  make the store writable or point `SPERO_DATABASE_URL` to a writable location.
+
+  `run`, `watch`, `top` and `serve` now check that the store can be written when
+  they open it. `run`, `watch`, `top --store` and any configured
+  `SPERO_DATABASE_URL` refuse to start; `serve` and `top` on the default location
+  keep the state in memory, starting from the recorded stops and breaker states.
+  While running, a target with a breaker is not remediated as long as its state
+  cannot be read and saved: the action shows as `withheld` and one alert says why.
+  A restart is now counted just before it runs and taken back if it fails. A
+  failed write of events is logged and retried instead of ending the cycle.
+
 ## [0.6.0] - 2026-12-28
 
 ### Added
