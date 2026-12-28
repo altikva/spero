@@ -199,7 +199,9 @@ environment variable names, never the values or the command line.
 Only `spero watch` supervises these targets. `run`, `top`, `serve` and `agent` start
 nothing for them, raise no alert and report them as not supervised. `watch --no-store`
 still opens the [state store](#the-state-store) when the policy has such a target, so
-that `stop`, `start` and `reset` reach it; events are not written.
+that `stop`, `start` and `reset` reach it; events are not written. If it had none at
+startup, a reload that adds one is refused and the current policy stays in force:
+restart `spero watch`.
 
 Limits:
 
@@ -261,7 +263,7 @@ Requested stops and crash-loop breaker states live in the store
 - `--no-store` keeps the restart count of a `breaker` in memory only. `spero run`
   starts from zero each time, so a scheduled `spero run --no-store` never reaches the
   limit. Do not combine it with a `breaker`. The exception is `watch` with an
-  [`owned`](#owned-processes) target in the policy: it still opens the store.
+  [`owned`](#owned-processes) target in the policy at startup: it still opens the store.
 - `serve` and `top` on the default location warn and keep the state in memory,
   starting from the stops and breaker states they can still read. Changes made
   there are lost on exit, and other commands do not see them.

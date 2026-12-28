@@ -41,7 +41,7 @@ from spero.core.breaker import BreakerState, MemoryBreakerStore
 from spero.core.engine import ActionStatus, Engine, TargetOutcome
 from spero.core.models import Policy
 from spero.core.policy import PolicyReloader
-from spero.core.stop import MemoryStopStore
+from spero.core.stop import MemoryStopStore, StopState
 from spero.core.watch import watch
 from spero.providers import make_provider
 from spero.providers.owned import Child, OwnedProvider
@@ -694,6 +694,71 @@ async def test_no_store_writes_no_events(box: Box, monkeypatch: pytest.MonkeyPat
     engine = make_engine(f"sqlite:///{db}")
     assert recent_events(engine) == []
     assert SQLBreakerStore(engine).load("api").restarts == []
+
+
+@contextlib.asynccontextmanager
+async def cli_watch_without_store(
+    box: Box, pol: Policy, capsys: pytest.CaptureFixture[str]
+) -> AsyncIterator[tuple[Callable[[Policy], None], Callable[[str], bool]]]:
+    """``spero watch --no-store`` in this process, reloaded with a real SIGHUP.
+
+    Yields how to reload a new policy, and whether something has been printed.
+    """
+    file = box.root / "policy.yaml"
+    file.write_text(yaml.safe_dump(pol.model_dump(mode="json")))
+    printed: list[str] = []
+
+    def said(text: str) -> bool:
+        printed.append(capsys.readouterr().out)
+        return text in " ".join("".join(printed).split())  # the console wraps lines
+
+    def reload(new: Policy) -> None:
+        file.write_text(yaml.safe_dump(new.model_dump(mode="json")))
+        os.kill(os.getpid(), signal.SIGHUP)
+
+    task = asyncio.create_task(
+        _run_watch(pol, ai_approve=False, store=False, policy_path=str(file))
+    )
+    # Printed once the signal handlers are in: an earlier SIGHUP would kill pytest.
+    await until(lambda: said("spero watching"))
+    try:
+        yield reload, said
+    finally:
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(task, timeout=15)
+
+
+async def test_no_store_refuses_a_reload_that_brings_the_first_owned_target(
+    box: Box, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = box.root / "state.db"
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{db}")
+    disk = {"name": "root", "probe": {"type": "disk", "params": {"path": "/"}}}
+    async with cli_watch_without_store(box, policy(disk), capsys) as (reload, said):
+        reload(policy(disk, box.target(SERVER)))
+        await until(lambda: said("policy reload skipped, kept the current"))
+        assert said("restart `spero watch`")
+        await asyncio.sleep(1.2)
+        assert box.pids() == []
+        assert not said("policy reloaded")
+    assert not db.exists()
+
+
+async def test_no_store_accepts_a_reload_when_it_started_with_an_owned_target(
+    box: Box, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    url = f"sqlite:///{box.root / 'state.db'}"
+    monkeypatch.setattr(settings, "database_url", url)
+    first = box.target(SERVER)
+    async with cli_watch_without_store(box, policy(first), capsys) as (reload, said):
+        await until(box.pids)
+        reload(policy(first, box.target(SERVER, "second")))
+        await until(lambda: box.pids("second"))
+        assert said("policy reloaded")
+        # The added target is within reach of a stop made through the store.
+        SQLStopStore(make_engine(url)).stop("second", StopState(stopped_at=time.time()))
+        await until(lambda: not alive(box.pids("second")[0]), timeout=2.0)
+        assert alive(box.pids()[0])
 
 
 # -- refusals and secrets ----------------------------------------------------
