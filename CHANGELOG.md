@@ -23,7 +23,6 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ready for that long without interruption. Accepted on the probes that read a
   Kubernetes status; a value above 0 is refused on the others. A failed reading is
   never delayed, and `spero run` ignores the delay.
-
 - **Owned processes**: `provider: owned` with an `owned-process` probe makes
   `spero watch` start a foreground process and supervise it as its parent. A crash
   is restarted at once under the target's `breaker`, a clean exit waits for
@@ -38,12 +37,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   real outage alerts at the second reading, 30 s later than before. Set
   `unready_grace_s: 0` to alert at once.
 
-## [0.6.1] - 2026-12-28
-
 ### Fixed
 
 - **Policy load errors** no longer quote the input, which could put `env` values or a
   command line in the log or in the owner's HTTP answer.
+
+## [0.6.1] - 2026-12-28
+
+### Fixed
+
 - **Crash-loop breaker with a store that cannot be written**: affects 0.6.0, when
   a target declares a `breaker` and the store exists but cannot be written (a
   read-only file or directory). The store opened without error, each restart ran,
