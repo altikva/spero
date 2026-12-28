@@ -9,7 +9,8 @@ metadata:
     app.kubernetes.io/component: supervisor
 spec:
   # Always-on supervisor: exactly one replica. Not a Knative scale-to-zero
-  # service. Leader election (acting overlay) guards against accidental scaleup.
+  # service. Do not scale up: there is no leader election, so two replicas would
+  # both remediate.
   replicas: 1
   selector:
     matchLabels:
