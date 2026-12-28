@@ -72,5 +72,9 @@ class PolicyReloader:
             if not text.strip():
                 raise PolicyReloadError(f"{self.path} is empty")
             return load_policy_str(text)
+        except yaml.MarkedYAMLError as exc:
+            # The full text quotes the offending line, which may hold a secret.
+            where = f" at line {exc.problem_mark.line + 1}" if exc.problem_mark else ""
+            raise PolicyReloadError(f"{self.path}: invalid YAML{where}: {exc.problem}") from exc
         except (OSError, yaml.YAMLError, ValidationError) as exc:
             raise PolicyReloadError(f"{self.path}: {exc}") from exc
