@@ -450,7 +450,9 @@ def top(
             asyncio.run(run_top(p, interval=interval, store=store))
         return
     with _refuse_unusable_store():
-        run_top_app(p, interval=interval, store=store)
+        code = run_top_app(p, interval=interval, store=store)
+    if code:
+        raise typer.Exit(code)
 
 
 @app.command()

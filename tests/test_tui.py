@@ -234,3 +234,40 @@ async def test_remote_app_shows_a_stopped_target() -> None:
         app._repaint({"targets": [{"target": "orders", "healthy": True, "stopped": True}]})
         await pilot.pause()
         assert str(app.query_one("#targets", DataTable).get_row("orders")[3]) == "stopped"
+
+
+def _fake_top_app(monkeypatch, *, run, return_code=0):
+    from spero import tui
+
+    reported = []
+
+    class FakeEngine:
+        def report_lost(self):
+            reported.append(True)
+
+    class FakeApp:
+        def __init__(self, policy, *, interval, store):
+            self.engine = FakeEngine()
+            self.return_code = return_code
+
+        def run(self):
+            run()
+
+    monkeypatch.setattr(tui, "SperoTopApp", FakeApp)
+    return tui, reported
+
+
+def test_run_top_app_reports_lost_when_the_screen_raises(monkeypatch) -> None:
+    def crash():
+        raise KeyboardInterrupt
+
+    tui, reported = _fake_top_app(monkeypatch, run=crash)
+    with pytest.raises(KeyboardInterrupt):
+        tui.run_top_app(_policy(), interval=999, store=True)
+    assert reported == [True]
+
+
+def test_run_top_app_returns_the_apps_return_code(monkeypatch) -> None:
+    tui, reported = _fake_top_app(monkeypatch, run=lambda: None, return_code=1)
+    assert tui.run_top_app(_policy(), interval=999, store=True) == 1
+    assert reported == [True]
