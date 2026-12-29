@@ -89,7 +89,7 @@ jobs:
             const unlinked = new Set();
             for (const c of commits) {
               if (c.author?.login) logins.add(c.author.login);
-              else unlinked.add(c.commit.author?.email || c.sha.slice(0, 7));
+              else unlinked.add(c.sha.slice(0, 7));
             }
 
             const isSignature = (comment, login) =>
@@ -147,7 +147,7 @@ jobs:
                 lines.push('', `This pull request has ${pr.commits} commits, more than the ${commits.length} the check can read, so not every author can be verified. Squash or split it, then push again.`);
               }
               if (unlinked.size) {
-                lines.push('', `Some commits are authored with an email that is not linked to a GitHub account (${[...unlinked].join(', ')}), so their author cannot be checked. Add that email to your GitHub account, or amend the commits with an email that is linked, then push again.`);
+                lines.push('', `Some commits (${[...unlinked].join(', ')}) are authored with an email that is not linked to a GitHub account, so their author cannot be checked. Add that email to your GitHub account, or amend the commits with an email that is linked, then push again.`);
               }
               body = lines.join('\n');
             }
