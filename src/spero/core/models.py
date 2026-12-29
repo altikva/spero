@@ -15,6 +15,7 @@ that blocks every remediation.
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
@@ -110,6 +111,9 @@ class InvestigateSpec(BaseModel):
     cooldown_s: float = Field(default=3600, ge=0, allow_inf_nan=False)
     # Handed to the investigator as is, to help it find the service.
     context: dict[str, JsonValue] = Field(default_factory=dict)
+    # What an investigator built into Spero may read here. Unset: whatever the
+    # target's probe points at.
+    reads: list[Literal["kubernetes", "kubernetes-logs"]] | None = None
 
 
 class TargetPolicy(BaseModel):
@@ -223,5 +227,22 @@ class Policy(BaseModel):
                 raise ValueError(
                     f"target {target.name!r} asks for investigator {target.investigate.by!r}, "
                     f"which the policy does not declare (has {sorted(self.investigators)})"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _reads_are_enforced(self) -> Policy:
+        """``reads`` binds Spero's own investigators; an external program is not held by it."""
+        from spero.investigators import INVESTIGATORS
+
+        for target in self.targets:
+            asked = target.investigate
+            if asked is None or asked.reads is None:
+                continue
+            type_ = self.investigators[asked.by].type
+            if not INVESTIGATORS[type_].reads_targets:
+                raise ValueError(
+                    f"target {target.name!r} sets investigate.reads, which Spero cannot enforce "
+                    f"on an investigator of type {type_!r}: limit the program itself"
                 )
         return self

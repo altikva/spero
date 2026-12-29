@@ -26,8 +26,24 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `spero investigate` and `spero investigations`, new route `GET /investigations`, new
   `investigation` table in the store. See the README and ADR-0002.
 
+- **Built-in investigator**: the `claude` type. Claude chooses among read-only readings
+  of the supervised Kubernetes object, its pods, their events and their logs, and writes
+  the report, which says how many tokens it took. A target can narrow the readings with
+  `investigate.reads`.
+- Claude can be reached through Google Cloud: `SPERO_AI_PLATFORM=vertex`,
+  `SPERO_AI_PROJECT` and the `vertex` extra. This applies to every AI command.
+- `SPERO_AI_MODEL` sets the model of every AI command.
+
+### Changed
+
+- The default model is `claude-opus-5-5` instead of `claude-sonnet-4-6`. It costs more per
+  token: set `SPERO_AI_MODEL` to keep the previous one.
+- The `ai` extra needs `anthropic` 2.25 or later.
+
 ### Fixed
 
+- `spero diagnose` and `spero ask` no longer say that no model is configured when the
+  model refused the key or could not be reached. They print the reason and exit with 1.
 - Text in square brackets in an event no longer disappears from the event panel of
   `spero top`.
 

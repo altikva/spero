@@ -15,7 +15,7 @@ All provider-pluggable; Claude is the default backend, NullLLM the no-key fallba
 
 from spero.ai.approver import AIApprover
 from spero.ai.diagnose import diagnose_failure, incident_summary
-from spero.ai.llm import AnthropicLLM, LLMClient, NullLLM
+from spero.ai.llm import AnthropicLLM, LLMClient, LLMError, NullLLM
 from spero.ai.predict import detect_flapping, forecast_threshold_crossing, parse_pct
 from spero.ai.query import nl_query
 from spero.ai.redact import redact
@@ -24,6 +24,7 @@ __all__ = [
     "AIApprover",
     "AnthropicLLM",
     "LLMClient",
+    "LLMError",
     "NullLLM",
     "detect_flapping",
     "diagnose_failure",

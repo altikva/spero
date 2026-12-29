@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,6 +35,13 @@ class Settings(BaseSettings):
     # Scrub likely secrets/PII from what an investigator receives and returns. On by
     # default: a report quotes logs, and is sent to the alert channel.
     redact_investigations: bool = True
+    # The model behind `ask`, `diagnose`, `--ai-approve` and the `claude` investigator.
+    ai_model: str = "claude-opus-5-5"
+    # Where the model is reached: "anthropic" (ANTHROPIC_API_KEY) or "vertex" (Google
+    # Cloud's own credentials, with the project below and the `vertex` extra).
+    ai_platform: Literal["anthropic", "vertex"] = "anthropic"
+    ai_project: str = ""
+    ai_region: str = "global"
     # Alert channels. Empty = that channel is disabled. `slack_webhook_url` wins
     # over `alert_webhook_url` when both are set (see alerting.make_alerter); with
     # neither set, alerting falls back to NullAlerter.

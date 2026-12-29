@@ -31,8 +31,8 @@ documents, the same for every investigator, declared once in the policy and name
 the targets that want one.
 
 1. `command` runs an external program: incident on stdin, report on stdout.
-2. A built-in investigator, backed by a model that chooses among a closed list of
-   reads, comes next behind the same contract.
+2. `claude` is built in: a model chooses among a closed list of reads that Spero runs,
+   and submits the same report.
 
 A report is text for a human. No remediation depends on it, and it is not given to the
 AI approver.
@@ -47,9 +47,15 @@ AI approver.
   the same documents.
 - **Limits in the store.** An investigation can cost money. A Spero that restarts in a
   loop must not start counting again from zero, so each one is recorded before it runs.
+- **Spero runs the reads.** The model sends a read's name and a few bounded arguments.
+  The policy fixes the target, so a hostile log line cannot make it read another service.
+- **The Messages API rather than a hosted agent.** The reads have to run where Spero's
+  credentials are, and the same code has to work through Google Cloud.
 - **Beside supervision.** Alerts go out first, and a slow investigator delays no probe.
 
 ## Consequences
+
+- `investigate.reads` is refused on an external program, since Spero could not enforce it.
 
 - An external program has the rights of the account that runs it. Spero controls its
   environment and its duration, nothing else.

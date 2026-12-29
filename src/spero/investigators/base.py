@@ -18,11 +18,14 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 from enum import StrEnum
-from typing import Annotated, ClassVar, Literal
+from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
 from spero.ai.redact import redact
+
+if TYPE_CHECKING:
+    from spero.core.models import TargetPolicy
 
 # Terminal escapes and other control characters, tab and newline excepted.
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
@@ -77,6 +80,22 @@ class Evidence(BaseModel):
     excerpt: Long = ""
 
 
+class Usage(BaseModel):
+    """What a model-backed investigation consumed."""
+
+    model: Short
+    turns: int = Field(default=0, ge=0)
+    input_tokens: int = Field(default=0, ge=0)  # read from the cache or not
+    cached_tokens: int = Field(default=0, ge=0)  # the part read from the cache
+    output_tokens: int = Field(default=0, ge=0)
+
+    def as_text(self) -> str:
+        return (
+            f"{self.model}, {self.turns} turn(s), {self.input_tokens} tokens in "
+            f"({self.cached_tokens} from cache), {self.output_tokens} out"
+        )
+
+
 class Report(BaseModel):
     """What an investigator found. Unknown fields are ignored."""
 
@@ -90,6 +109,7 @@ class Report(BaseModel):
     evidence: list[Evidence] = Field(default_factory=list, max_length=20)
     next_step: Long = ""
     not_read: list[Line] = Field(default_factory=list, max_length=50)
+    usage: Usage | None = None
 
     @classmethod
     def failure(cls, why: str) -> Report:
@@ -144,6 +164,8 @@ class Report(BaseModel):
             lines += ["", f"Suggested next step: {self.next_step}"]
         if self.not_read:
             lines += ["", "Not read:", *(f"- {item}" for item in self.not_read)]
+        if self.usage is not None:
+            lines += ["", f"Usage: {self.usage.as_text()}"]
         return "\n".join(lines)
 
 
@@ -160,6 +182,15 @@ class Investigator(ABC):
     """
 
     type: ClassVar[str] = ""
+    # True when Spero does the reading, so that a target can say what may be read.
+    reads_targets: ClassVar[bool] = False
+
+    def attach(self, target: TargetPolicy, *, redact: bool) -> None:  # noqa: B027
+        """Told once, before :meth:`investigate`, which target the incident is about.
+
+        For an investigator that reads the target itself. ``redact`` says whether
+        likely secrets have to be removed from what it reads.
+        """
 
     @abstractmethod
     async def investigate(self, incident: Incident) -> Report:

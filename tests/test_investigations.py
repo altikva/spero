@@ -32,7 +32,7 @@ from spero.core.investigate import (
     MemoryInvestigationStore,
     run_investigation,
 )
-from spero.core.models import InvestigatorSpec, Policy
+from spero.core.models import InvestigatorSpec, Policy, TargetPolicy
 from spero.core.policy import load_policy_str
 from spero.core.watch import watch
 from spero.investigators import (
@@ -47,6 +47,7 @@ from spero.investigators import (
 from spero.store import init_db, make_engine
 from spero.store.investigations import SQLInvestigationStore
 
+WEB = TargetPolicy(name="web", probe={"type": "systemd", "params": {"unit": "web.service"}})
 GOOD = {"version": 1, "status": "completed", "summary": "disk full"}
 
 
@@ -276,14 +277,14 @@ async def test_command_sees_only_the_named_environment(monkeypatch) -> None:
     ],
 )
 async def test_command_failures_become_failed_reports(code: str, why: str) -> None:
-    report = await run_investigation(_py(code), _incident(), timeout=20)
+    report = await run_investigation(_py(code), _incident(), WEB, timeout=20)
     assert report.status is ReportStatus.failed
     assert why in report.summary
 
 
 async def test_command_that_cannot_start() -> None:
     report = await run_investigation(
-        CommandInvestigator("/nonexistent/program --token s3cret"), _incident(), timeout=5
+        CommandInvestigator("/nonexistent/program --token s3cret"), _incident(), WEB, timeout=5
     )
     assert "could not start program" in report.summary
     assert "s3cret" not in report.summary
@@ -303,7 +304,7 @@ async def test_command_is_killed_with_its_children_on_timeout(tmp_path) -> None:
         f"subprocess.Popen([sys.executable,'-c',{child!r}]); time.sleep(30)"
     )
     began = time.monotonic()
-    report = await run_investigation(_py(code), _incident(), timeout=0.7)
+    report = await run_investigation(_py(code), _incident(), WEB, timeout=0.7)
     assert report.status is ReportStatus.failed
     assert time.monotonic() - began < 5
     await asyncio.sleep(1.5)

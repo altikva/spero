@@ -55,7 +55,8 @@ approver). Destructive actions (kill, delete-pod, patch-requests) can never be `
 
 ```bash
 pip install spero            # or: uv pip install spero
-pip install "spero[ai]"      # Claude-backed AI layer (prediction, root-cause, NL queries)
+pip install "spero[ai]"      # Claude-backed AI layer (investigation, root-cause, NL queries)
+pip install "spero[vertex]"  # the same, through Google Cloud
 pip install "spero[k8s]"     # Kubernetes provider deps
 pip install "spero[tui]"     # Textual dashboard for `spero top`
 pip install "spero[certs]"   # the cert-expiry probe (cryptography)
@@ -315,6 +316,56 @@ standard input and writes one report as JSON on its standard output:
 counts as a failed investigation; the program and what it started in its process group are
 then killed.
 
+### The built-in investigator
+
+`claude` needs no program of yours. Claude gets the incident, asks Spero for readings, and
+writes the report.
+
+```yaml
+investigators:
+  claude:
+    type: claude
+    params:                      # all optional, these are the defaults
+      model: claude-opus-5-5     # or SPERO_AI_MODEL
+      effort: medium             # low, medium, high, xhigh or max
+      max_turns: 15              # calls to the model
+      max_tokens: 400000         # in and out, over the whole investigation
+targets:
+  - name: orders
+    provider: k8s:/shop
+    probe: {type: deployment, params: {name: orders}}
+    investigate:
+      by: claude
+      reads: [kubernetes]        # optional: narrows what may be read here
+```
+
+The model chooses among a closed list of readings and Spero runs them. It has no shell and
+nothing that writes, and it cannot name another object, namespace or cluster.
+
+| `reads` | What the model can ask for |
+|---|---|
+| `kubernetes` | the supervised object (environment values masked), the state of its pods, their events |
+| `kubernetes-logs` | up to 500 of the latest log lines of its pods, or of the containers before a crash |
+
+Spero reads with its own `kubectl` access, which needs `get` and `list` on the object, `pods`,
+`pods/log` and `events`. What it is refused is reported as not read.
+
+Without `reads`, both are allowed on a target whose probe points at pods. On a host target
+the model has only the incident and its last events. One reading is cut at 20,000
+characters. The report ends with the tokens used, which is what the investigation costs.
+
+Access to the model is a setting of the machine, shared with `ask`, `diagnose` and
+`--ai-approve`:
+
+| Variable | Meaning |
+|---|---|
+| `ANTHROPIC_API_KEY` | key for Anthropic's API |
+| `SPERO_AI_PLATFORM=vertex` | go through Google Cloud, with its application default credentials and no key |
+| `SPERO_AI_PROJECT`, `SPERO_AI_REGION` | the Google Cloud project, and the region (default `global`) |
+| `SPERO_AI_MODEL` | default `claude-opus-5-5` |
+
+### Limits and safety
+
 - **Nothing acts on a report.** It is text for a human: it never triggers a remediation
   and is not given to `--ai-approve`. A report quotes logs, which others can write to.
 - There is one investigation per open alert. The cooldown and the daily limit are counted
@@ -382,13 +433,16 @@ Spero sends no usage data to its authors. What leaves the host depends on what y
 turn on:
 
 - **AI**: with the `ai` extra and `ANTHROPIC_API_KEY` set, `spero ask`, `spero diagnose`
-  and `--ai-approve` send text to Anthropic's API: the question, target names,
+  and `--ai-approve` send text to Anthropic's API (to Google Cloud with
+  `SPERO_AI_PLATFORM=vertex`): the question, target names,
   remediation params (`env` values are masked), and recorded event details, which can
   include command output. With no key, spero uses the `NullLLM` fallback and sends
   nothing to a model.
 - **Alerts**: a webhook or Slack receives the target name and the failure detail.
 - **Investigations**: a target with `investigate` hands the failure, its last 20 events
-  and your `context` to the program you name, and the report goes to the alert channel.
+  and your `context` to the program you name, or to the model with the `claude`
+  investigator, which also receives what it reads: object, pod state, events and logs.
+  The report goes to the alert channel.
 - **Fleet**: `spero agent` sends its status and its events to the owner you name.
 - **API pages**: `/docs` and `/redoc`, served by `spero serve` and `spero owner`, make
   the browser that opens them load files from third parties (jsDelivr, the FastAPI
