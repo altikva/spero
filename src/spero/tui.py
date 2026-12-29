@@ -378,12 +378,20 @@ class SperoTopApp(App[None]):
         self.push_screen(FollowScreen(f"logs -f: {name}", lambda: stream_logs(target)))
 
 
-def run_top_app(policy_obj: object, *, interval: float, store: bool) -> None:
-    """Run the Textual dashboard (blocking; Textual owns its own event loop)."""
+def run_top_app(policy_obj: object, *, interval: float, store: bool) -> int:
+    """Run the Textual dashboard (blocking; Textual owns its own event loop).
+
+    Returns the app's return code, so a crashed screen exits non-zero. The
+    lost-events line is logged however the screen ends, including when
+    ``run()`` raises (e.g. KeyboardInterrupt in a callback).
+    """
     assert isinstance(policy_obj, Policy)
     app = SperoTopApp(policy_obj, interval=interval, store=store)
-    app.run()
-    app.engine.report_lost()  # not before: the screen would swallow it
+    try:
+        app.run()
+    finally:
+        app.engine.report_lost()  # not before: the screen would swallow it
+    return app.return_code or 0
 
 
 class SperoRemoteApp(App[None]):
