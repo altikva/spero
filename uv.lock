@@ -3335,6 +3335,9 @@ dev = [
     { name = "ruff" },
     { name = "types-pyyaml" },
 ]
+gcp = [
+    { name = "google-auth", extra = ["requests"] },
+]
 k8s = [
     { name = "kubernetes" },
 ]
@@ -3361,6 +3364,7 @@ requires-dist = [
     { name = "cryptography", marker = "extra == 'certs'", specifier = ">=50.0.0" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "fastmcp", marker = "extra == 'mcp'", specifier = ">=4.2.10,<5" },
+    { name = "google-auth", extras = ["requests"], marker = "extra == 'gcp'", specifier = ">=2.40" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "kubernetes", marker = "extra == 'k8s'", specifier = ">=31.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.11" },
@@ -3382,7 +3386,7 @@ requires-dist = [
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
     { name = "watchdog", specifier = ">=5.0" },
 ]
-provides-extras = ["k8s", "certs", "ai", "vertex", "mcp", "tui", "dev"]
+provides-extras = ["k8s", "certs", "ai", "vertex", "gcp", "mcp", "tui", "dev"]
 
 [[package]]
 name = "sqlalchemy"

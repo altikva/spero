@@ -64,13 +64,16 @@ def cut(text: str, *, keep_end: bool = False) -> str:
 
 def reads_for(target: TargetPolicy) -> list[Read]:
     """The reads the policy allows on ``target``."""
-    allowed = target.investigate.reads if target.investigate is not None else None
-    if target.provider == "owned":
-        return []
-    provider = make_provider(target.provider)
-    if not isinstance(provider, KubernetesProvider):
-        return []
-    return _Kubernetes(target, provider).reads(allowed)
+    from spero.investigators.cloud_run import cloud_run_reads
+
+    asked = target.investigate
+    found: list[Read] = []
+    provider = make_provider(target.provider) if target.provider != "owned" else None
+    if isinstance(provider, KubernetesProvider):
+        found += _Kubernetes(target, provider).reads(asked.reads if asked is not None else None)
+    if asked is not None and asked.cloud_run is not None:
+        found += cloud_run_reads(asked.cloud_run)
+    return found
 
 
 # --- Kubernetes -------------------------------------------------------------------

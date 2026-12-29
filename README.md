@@ -57,6 +57,7 @@ approver). Destructive actions (kill, delete-pod, patch-requests) can never be `
 pip install spero            # or: uv pip install spero
 pip install "spero[ai]"      # Claude-backed AI layer (investigation, root-cause, NL queries)
 pip install "spero[vertex]"  # the same, through Google Cloud
+pip install "spero[gcp]"     # readings of Cloud Run services for the investigator
 pip install "spero[k8s]"     # Kubernetes provider deps
 pip install "spero[tui]"     # Textual dashboard for `spero top`
 pip install "spero[certs]"   # the cert-expiry probe (cryptography)
@@ -351,7 +352,32 @@ Spero reads with its own `kubectl` access, which needs `get` and `list` on the o
 `pods/log` and `events`. What it is refused is reported as not read.
 
 Without `reads`, both are allowed on a target whose probe points at pods. On a host target
-the model has only the incident and its last events. One reading is cut at 20,000
+the model has only the incident and its last events.
+
+A target can also name the Cloud Run service behind it, whatever its probe is:
+
+```yaml
+    investigate:
+      by: claude
+      cloud_run:
+        project: my-project
+        region: europe-west1
+        service: orders
+        reads: [metrics, revisions]   # required: logs, metrics, revisions
+```
+
+| `cloud_run.reads` | What the model can ask for | Role to grant on the project |
+|---|---|---|
+| `logs` | up to 200 log entries, by time, severity and text, without callers' addresses or query strings | `roles/logging.viewer` |
+| `metrics` | requests by response class, 95th percentile latency, instances, memory and processor, over 7 days at most | `roles/monitoring.viewer` |
+| `revisions` | the service and its last 10 revisions: conditions, image, limits, traffic, without environment variables | `roles/run.viewer` |
+
+This needs the `gcp` extra and [application default
+credentials](https://cloud.google.com/docs/authentication/application-default-credentials).
+Use an identity that holds only those roles: `reads` limits the model, IAM limits Spero.
+On a production service whose logs hold personal data, `metrics` alone is a good start.
+
+One reading is cut at 20,000
 characters. The report ends with the tokens used, which is what the investigation costs.
 
 Access to the model is a setting of the machine, shared with `ask`, `diagnose` and
@@ -441,7 +467,8 @@ turn on:
 - **Alerts**: a webhook or Slack receives the target name and the failure detail.
 - **Investigations**: a target with `investigate` hands the failure, its last 20 events
   and your `context` to the program you name, or to the model with the `claude`
-  investigator, which also receives what it reads: object, pod state, events and logs.
+  investigator, which also receives what it reads: object, pod state, events and logs, and
+  the Cloud Run readings you allow.
   The report goes to the alert channel.
 - **Fleet**: `spero agent` sends its status and its events to the owner you name.
 - **API pages**: `/docs` and `/redoc`, served by `spero serve` and `spero owner`, make

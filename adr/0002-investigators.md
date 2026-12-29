@@ -49,13 +49,16 @@ AI approver.
   loop must not start counting again from zero, so each one is recorded before it runs.
 - **Spero runs the reads.** The model sends a read's name and a few bounded arguments.
   The policy fixes the target, so a hostile log line cannot make it read another service.
+- **Google Cloud's REST APIs rather than `gcloud`.** They need no program in the image,
+  and the response fields that reach the model are named one by one.
 - **The Messages API rather than a hosted agent.** The reads have to run where Spero's
   credentials are, and the same code has to work through Google Cloud.
 - **Beside supervision.** Alerts go out first, and a slow investigator delays no probe.
 
 ## Consequences
 
-- `investigate.reads` is refused on an external program, since Spero could not enforce it.
+- `investigate.reads` and `investigate.cloud_run` are refused on an external program, since Spero could not
+  enforce them.
 
 - An external program has the rights of the account that runs it. Spero controls its
   environment and its duration, nothing else.

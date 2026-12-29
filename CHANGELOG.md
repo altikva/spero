@@ -30,6 +30,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of the supervised Kubernetes object, its pods, their events and their logs, and writes
   the report, which says how many tokens it took. A target can narrow the readings with
   `investigate.reads`.
+- **Cloud Run readings** for the built-in investigator: `investigate.cloud_run` names a
+  service and which of its logs, metrics and revisions may be read. New `gcp` extra.
 - Claude can be reached through Google Cloud: `SPERO_AI_PLATFORM=vertex`,
   `SPERO_AI_PROJECT` and the `vertex` extra. This applies to every AI command.
 - `SPERO_AI_MODEL` sets the model of every AI command.
