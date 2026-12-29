@@ -25,6 +25,7 @@ from spero.alerting.base import Alerter
 from spero.core.breaker import BreakerStore
 from spero.core.engine import Approver as ApproverType
 from spero.core.engine import Engine, TargetOutcome, deny_all
+from spero.core.investigate import Investigations, iso
 from spero.core.models import Policy, TargetPolicy
 from spero.core.stop import StopStore
 from spero.core.watch import watch
@@ -43,6 +44,7 @@ class Supervisor:
         alerter: Alerter | None = None,
         stop_store: StopStore | None = None,
         breaker_store: BreakerStore | None = None,
+        investigations: Investigations | None = None,
     ) -> None:
         self.policy = policy
         if store_engine is not None:
@@ -63,6 +65,7 @@ class Supervisor:
             alerter=alerter,
             breaker_store=breaker_store,
             stop_store=stop_store,
+            investigations=investigations,
         )
         self.store_engine = store_engine
         self.latest: dict[str, TargetOutcome] = {}
@@ -219,6 +222,24 @@ class Supervisor:
     def dropped_events(self) -> int:
         """Events lost to the engine's memory limit since the start."""
         return self.engine.dropped
+
+    async def investigations(self, target: str | None, limit: int) -> list[dict[str, object]]:
+        """The latest investigations with their reports, newest first."""
+        if self.engine.investigations is None:
+            return []
+        store = self.engine.investigations.store
+        rows = await asyncio.to_thread(store.recent, target, limit)
+        return [
+            {
+                "id": i.id,
+                "target": i.target,
+                "investigator": i.investigator,
+                "started_at": iso(i.started_at),
+                "finished_at": iso(i.finished_at) if i.finished_at is not None else None,
+                "report": i.report.model_dump(mode="json") if i.report is not None else None,
+            }
+            for i in rows
+        ]
 
     def events(self, limit: int = 50) -> list[dict[str, str]]:
         """Recent events, newest last. From the store if persisting, else in-memory."""

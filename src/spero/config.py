@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     # When true, scrub likely secrets/PII from event text before `spero ask` /
     # `spero diagnose` send it to the LLM (best-effort; see ai/redact.py).
     redact_events: bool = False
+    # Scrub likely secrets/PII from what an investigator receives and returns. On by
+    # default: a report quotes logs, and is sent to the alert channel.
+    redact_investigations: bool = True
     # Alert channels. Empty = that channel is disabled. `slack_webhook_url` wins
     # over `alert_webhook_url` when both are set (see alerting.make_alerter); with
     # neither set, alerting falls back to NullAlerter.

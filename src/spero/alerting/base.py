@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
+from spero.investigators.base import Report
+
 
 class Alerter(ABC):
     @abstractmethod
@@ -25,6 +27,13 @@ class Alerter(ABC):
     @abstractmethod
     async def resolve(self, target: str, detail: str) -> None:
         """A previously-unhealthy target recovered."""
+
+    async def report(self, target: str, report: Report, *, recovered: bool = False) -> None:
+        """An investigation ended. A channel that does not override this drops it.
+
+        ``recovered`` is true when the target is healthy again by then.
+        """
+        return None
 
 
 class NullAlerter(Alerter):

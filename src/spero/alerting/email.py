@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from email.message import EmailMessage
 
 from spero.alerting.base import Alerter
+from spero.investigators.base import Report
 
 
 class EmailAlerter(Alerter):
@@ -50,6 +51,10 @@ class EmailAlerter(Alerter):
 
     async def resolve(self, target: str, detail: str) -> None:
         await self._send(f"RESOLVED {target}", f"{target} recovered: {detail}")
+
+    async def report(self, target: str, report: Report, *, recovered: bool = False) -> None:
+        since = " (recovered since)" if recovered else ""
+        await self._send(f"REPORT {target}", f"{target}{since}\n\n{report.as_text()}")
 
     async def _send(self, subject: str, body: str) -> None:
         msg = EmailMessage()
