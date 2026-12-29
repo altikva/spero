@@ -28,6 +28,7 @@ from datetime import datetime
 from typing import Any
 
 from rich.console import Console, Group, RenderableType
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -99,7 +100,7 @@ def _render_top(
 
     feed = (
         "\n".join(
-            f"[dim]{e.target}[/] [{event_style(e.kind)}]{e.kind}[/] {e.detail}"
+            f"[dim]{e.target}[/] [{event_style(e.kind)}]{e.kind}[/] {escape(e.detail)}"
             for e in events[-_FEED_EVENTS:]
         )
         or "[dim]no events yet[/]"

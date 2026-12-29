@@ -21,6 +21,7 @@ from collections.abc import Iterator
 import questionary
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from sqlalchemy import Engine as SAEngine
@@ -38,16 +39,24 @@ from spero.ai.llm import LLMClient
 from spero.alerting import make_alerter
 from spero.config import settings
 from spero.core.breaker import BreakerStore
-from spero.core.engine import ActionStatus, Engine, TargetOutcome, deny_all
-from spero.core.models import Autonomy, RemediationSpec, TargetPolicy
+from spero.core.engine import INCIDENT_EVENTS, ActionStatus, Engine, TargetOutcome, deny_all
+from spero.core.investigate import (
+    Investigation,
+    Investigations,
+    iso,
+    run_investigation,
+)
+from spero.core.models import Autonomy, InvestigatorSpec, Policy, RemediationSpec, TargetPolicy
 from spero.core.policy import load_policy
 from spero.core.stop import StopState, StopStore
+from spero.investigators import IncidentEvent, Report, ReportStatus, build_investigator
 from spero.probes import build_probe
 from spero.providers.host import make_provider
 from spero.providers.owned import OWNED, OwnedProvider
 from spero.remediations import build_remediation
 from spero.store import Event, init_db, make_engine, recent_events
 from spero.store.breaker import SQLBreakerStore
+from spero.store.investigations import SQLInvestigationStore, to_timestamp
 from spero.store.state import StoreUnavailable, open_state_store, open_writable_store
 from spero.store.stop import SQLStopStore
 from spero.ui import BANNER, STATUS_STYLE
@@ -225,8 +234,6 @@ def run(
 
 
 async def _run_once(policy_obj: object, *, ai_approve: bool, store: bool) -> None:
-    from spero.core.models import Policy
-
     assert isinstance(policy_obj, Policy)
     approver = AIApprover(_llm()).approve if ai_approve else deny_all
     store_engine = open_writable_store() if store else None
@@ -289,7 +296,6 @@ async def _run_watch(
 ) -> None:
     import signal
 
-    from spero.core.models import Policy
     from spero.core.policy import PolicyReloader
     from spero.core.watch import watch as watch_loop
 
@@ -313,6 +319,7 @@ async def _run_watch(
         breaker_store=breakers,
         stop_store=stops,
         owned=OwnedProvider(),
+        investigations=_investigations(store_engine),
     )
 
     stop = asyncio.Event()
@@ -479,6 +486,85 @@ def diagnose(target: str = typer.Argument(..., help="Target to diagnose.")) -> N
 
 
 @app.command()
+def investigate(
+    target: str = typer.Argument(..., help="Target to investigate."),
+    policy: str = typer.Option(settings.policy_path, help="Path to the policy file."),
+    json_output: bool = typer.Option(False, "--json", help="Print the report as JSON."),
+) -> None:
+    """Ask the target's investigator for a report now, healthy or not.
+
+    Runs whatever the cooldown and the daily limit say, but counts towards them.
+    The report is stored and printed; it is not sent to the alert channel.
+    """
+    _require_target(policy, target)
+    p = load_policy(policy)
+    tp = next(t for t in p.targets if t.name == target)
+    if tp.investigate is None:
+        typer.echo(f"spero: {target} has no `investigate` in the policy", err=True)
+        raise typer.Exit(1)
+    spec = p.investigators[tp.investigate.by]
+    with _refuse_unusable_store():
+        store_engine = open_writable_store()
+    report = asyncio.run(_investigate_once(p, tp, spec, store_engine))
+    if json_output:
+        typer.echo(report.model_dump_json(indent=2))
+    else:
+        console.print(f"[bold]{escape(target)}[/] {report.status.value}")
+        console.print(report.as_text(), markup=False, highlight=False)
+    if report.status is ReportStatus.failed:
+        raise typer.Exit(1)
+
+
+async def _investigate_once(
+    p: Policy, tp: TargetPolicy, spec: InvestigatorSpec, store_engine: SAEngine
+) -> Report:
+    store = SQLInvestigationStore(store_engine)
+    rows = recent_events(store_engine, target=tp.name, limit=INCIDENT_EVENTS)
+    if tp.provider == OWNED:  # only `spero watch` can tell how it is
+        detail = rows[0].detail if rows else "no recorded event"
+    else:
+        try:
+            result = await build_probe(tp.probe).check(make_provider(tp.provider))
+            detail = result.detail if not result.healthy else f"healthy now: {result.detail}"
+        except Exception as exc:
+            detail = f"probe error: {exc}"
+    incident = Engine(p).incident(tp, detail)
+    incident.events = [
+        IncidentEvent(at=iso(to_timestamp(e.created_at)), kind=e.kind, detail=e.detail)
+        for e in reversed(rows)
+    ]
+    store.begin(Investigation(incident.id, tp.name, tp.investigate_by, time.time()))
+    report = await run_investigation(
+        build_investigator(spec),
+        incident,
+        timeout=spec.timeout_s,
+        redact=settings.redact_investigations,
+    )
+    store.finish(incident.id, report, time.time())
+    return report
+
+
+@app.command()
+def investigations(
+    target: str = typer.Argument("", help="Only this target."),
+    limit: int = typer.Option(5, min=1, help="How many to show."),
+) -> None:
+    """Show the latest investigations and their reports, newest first."""
+    rows = SQLInvestigationStore(_store_engine()).recent(target or None, limit)
+    if not rows:
+        console.print("[dim]no investigation recorded[/]")
+    for i in rows:
+        status = (
+            i.report.status.value if i.report is not None else "no report (running or cut short)"
+        )
+        console.print(
+            f"[bold]{escape(i.target)}[/] {iso(i.started_at)} {escape(i.investigator)}: {status}"
+        )
+        if i.report is not None:
+            console.print(i.report.as_text() + "\n", markup=False, highlight=False)
+
+
+@app.command()
 def forecast(
     target: str = typer.Argument(..., help="A disk target to forecast."),
     threshold: int = typer.Option(90, help="Usage percent to forecast crossing."),
@@ -583,6 +669,7 @@ def serve(
             alerter=make_alerter(settings),
             stop_store=state.stops,
             breaker_store=state.breakers if state.engine is None else None,
+            investigations=_investigations(state.engine),
         )
     uvicorn.run(create_app(supervisor=sup), host=host, port=port)
 
@@ -630,6 +717,11 @@ def agent(
             token=settings.owner_token,
         )
     )
+
+
+def _investigations(store_engine: SAEngine | None) -> Investigations:
+    store = SQLInvestigationStore(store_engine) if store_engine is not None else None
+    return Investigations(store, redact=settings.redact_investigations)
 
 
 def _llm() -> LLMClient:

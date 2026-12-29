@@ -31,6 +31,7 @@ from spero.core.policy import load_policy
 
 # Upper bound for `kubectl logs --tail`, so a caller cannot request an enormous tail.
 _MAX_LOG_TAIL = 5000
+_MAX_INVESTIGATIONS = 200
 
 
 async def _kubectl_result(coro: Awaitable[str], name: str, key: str) -> dict[str, str]:
@@ -98,6 +99,13 @@ def create_app(settings: Settings | None = None, supervisor: Supervisor | None =
         if supervisor is None:
             raise HTTPException(503, "not supervising; run `spero serve`")
         return {"events": supervisor.events(limit), "dropped": supervisor.dropped_events()}
+
+    @app.get("/investigations", dependencies=[auth])
+    async def investigations(target: str | None = None, limit: int = 20) -> dict[str, object]:
+        if supervisor is None:
+            raise HTTPException(503, "not supervising; run `spero serve`")
+        limit = max(1, min(limit, _MAX_INVESTIGATIONS))
+        return {"investigations": await supervisor.investigations(target, limit)}
 
     @app.get("/objects/{name}", dependencies=[auth])
     async def object_yaml(name: str) -> dict[str, str]:

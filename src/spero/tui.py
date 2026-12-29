@@ -22,6 +22,7 @@ from collections.abc import AsyncIterator, Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, ClassVar
 
+from rich.markup import escape
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
@@ -238,7 +239,7 @@ class SperoTopApp(App[None]):
         log = self.query_one("#events", RichLog)
         events, self._event_cursor = self.engine.events_since(self._event_cursor)
         for e in events:
-            log.write(f"[dim]{e.target}[/] [{_event_style(e.kind)}]{e.kind}[/] {e.detail}")
+            log.write(f"[dim]{e.target}[/] [{_event_style(e.kind)}]{e.kind}[/] {escape(e.detail)}")
 
     def _update_status(self) -> None:
         flags = []

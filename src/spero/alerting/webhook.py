@@ -18,6 +18,7 @@ from __future__ import annotations
 import httpx
 
 from spero.alerting.base import Alerter
+from spero.investigators.base import Report
 
 # A bounded timeout so a hung endpoint can never stall a supervision cycle.
 DEFAULT_TIMEOUT = 5.0
@@ -34,7 +35,18 @@ class WebhookAlerter(Alerter):
     async def resolve(self, target: str, detail: str) -> None:
         await self._post({"event": "resolve", "target": target, "detail": detail})
 
-    async def _post(self, payload: dict[str, str]) -> None:
+    async def report(self, target: str, report: Report, *, recovered: bool = False) -> None:
+        await self._post(
+            {
+                "event": "report",
+                "target": target,
+                "detail": report.summary,
+                "recovered": recovered,
+                "report": report.model_dump(mode="json"),
+            }
+        )
+
+    async def _post(self, payload: dict[str, object]) -> None:
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 await client.post(self.url, json=payload)

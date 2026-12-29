@@ -34,6 +34,10 @@ is wanted: a crash is restarted at once under the breaker, a clean exit is left
 alone until ``spero start``, a requested stop ends the process. Only an engine
 given an owned provider does this; the others report such a target as not
 supervised and touch nothing.
+
+A target can name an investigator (``investigate``): when an alert opens on it, an
+engine given ``investigations`` asks for the cause. That runs beside supervision,
+and its report goes to the alert channel. No remediation ever depends on it.
 """
 
 from __future__ import annotations
@@ -43,6 +47,7 @@ import contextlib
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -51,8 +56,10 @@ from sqlalchemy import Engine as SAEngine
 
 from spero.alerting.base import Alerter, NullAlerter
 from spero.core.breaker import BreakerState, BreakerStore, MemoryBreakerStore
+from spero.core.investigate import Investigations, iso, new_id
 from spero.core.models import Autonomy, Policy, RemediationSpec, TargetPolicy
 from spero.core.stop import MemoryStopStore, StopState, StopStore
+from spero.investigators import Incident, IncidentEvent, Report, ReportStatus
 from spero.probes import build_probe
 from spero.probes.base import NOT_READY
 from spero.probes.owned import OwnedProcessProbe
@@ -76,6 +83,8 @@ MAX_EVENTS = 10_000
 # top of stopping the owned processes, and a service manager soon kills what is
 # slow to leave (20 s in the systemd unit provided, 10 s for Docker).
 LAST_WRITE_S = 2.0
+# How many events of a target are handed to its investigator.
+INCIDENT_EVENTS = 20
 
 
 class _GivenUp(Exception):
@@ -176,6 +185,7 @@ class Engine:
         clock: Callable[[], float] = time.time,
         delay_unready: bool = True,
         owned: OwnedProvider | None = None,
+        investigations: Investigations | None = None,
     ) -> None:
         self.policy = policy
         self.provider_factory = provider_factory
@@ -191,6 +201,15 @@ class Engine:
         self.delay_unready = delay_unready
         # Given by `spero watch` only: without it no owned process is started.
         self.owned = owned
+        # Given by `spero watch` and `spero serve`: without it nothing is investigated.
+        self.investigations = investigations
+        if investigations is not None:
+            investigations.on_note = self._note_investigation
+            investigations.on_report = self._deliver_report
+        # Targets whose open alert has already been handed to an investigator.
+        self._investigated: set[str] = set()
+        # The latest events of each target, kept after the store has taken them.
+        self._history: dict[str, deque[IncidentEvent]] = {}
         # Owned targets whose process crashed and is due a restart, and those
         # whose clean exit or freeze has already been reported.
         self._crashed: set[str] = set()
@@ -263,6 +282,8 @@ class Engine:
     def _record(self, node: str, target: str, kind: str, detail: str) -> None:
         self._events.append(Event(node=node, target=target, kind=kind, detail=detail))
         self._recorded += 1
+        history = self._history.setdefault(target, deque(maxlen=INCIDENT_EVENTS))
+        history.append(IncidentEvent(at=iso(self.clock()), kind=kind, detail=detail))
         self._enforce_limit()
 
     def _enforce_limit(self) -> None:
@@ -278,6 +299,66 @@ class Engine:
                 self._dropped,
             )
             self._warn_dropped_at = self._dropped + MAX_EVENTS
+
+    async def _fire(self, name: str, detail: str) -> None:
+        """Send an alert, after asking for the cause if the target wants it."""
+        self._investigate(name, detail)
+        await self.alerter.fire(name, detail)
+
+    def _close_alert(self, name: str) -> None:
+        self._open_alerts.discard(name)
+        self._investigated.discard(name)
+        if self.investigations is not None:
+            self.investigations.drop_queued(name)
+
+    def incident(self, target: TargetPolicy, detail: str) -> Incident:
+        """What an investigator is told about the failure of ``target``."""
+        return Incident(
+            id=new_id(),
+            target=target.name,
+            provider=target.provider,
+            probe=target.probe.type,
+            detail=detail,
+            detected_at=iso(self._unready_since.get(target.name, self.clock())),
+            failures=self._failures.get(target.name, 0),
+            events=list(self._history.get(target.name, ())),
+            context=target.investigate.context if target.investigate is not None else {},
+        )
+
+    def _investigate(self, name: str, detail: str) -> None:
+        """Ask for an investigation, once per open alert. Never waits, never raises."""
+        if self.investigations is None or name in self._investigated:
+            return
+        target = next((t for t in self.policy.targets if t.name == name), None)
+        if target is None or target.investigate is None:
+            return
+        self._investigated.add(name)
+        self.investigations.request(
+            target,
+            self.incident(target, detail),
+            self.policy.investigators[target.investigate.by],
+            self.policy.investigation_limits,
+            target.investigate.cooldown_s,
+        )
+
+    def _note_investigation(self, target: TargetPolicy, detail: str) -> None:
+        self._record(target.provider, target.name, "investigation", detail)
+
+    async def _deliver_report(self, target: TargetPolicy, report: Report) -> None:
+        name = target.name
+        summary = " ".join(report.summary.split())[:500]
+        self._note_investigation(target, f"{report.status.value}: {summary}")
+        if report.status is ReportStatus.failed or name in self._retired:
+            return
+        try:
+            await self.alerter.report(name, report, recovered=name not in self._open_alerts)
+        except Exception as exc:  # the message may quote the channel's URL
+            self._record(target.provider, name, "error", f"report failed: {type(exc).__name__}")
+
+    async def close_investigations(self) -> None:
+        """End the investigations under way (shutdown)."""
+        if self.investigations is not None:
+            await self.investigations.close()
 
     async def stop_target(self, name: str, reason: str = "") -> bool:
         """Stop supervising ``name`` on request. Returns False if already stopped.
@@ -304,6 +385,8 @@ class Engine:
         if name in self._stopped:
             return
         self._stopped.add(name)
+        if self.investigations is not None:
+            self.investigations.cancel(name)
         self._crashed.discard(name)
         self._exit_alerted.discard(name)
         self._frozen_reported.discard(name)
@@ -315,7 +398,7 @@ class Engine:
         why = f": {state.reason}" if state.reason else ""
         self._record(self._node(name), name, "stop", f"stopped on request{why}")
         if name in self._open_alerts:
-            self._open_alerts.discard(name)
+            self._close_alert(name)
             try:
                 await self.alerter.resolve(name, "stopped on request")
             except Exception as exc:  # a failing alert channel must not block a stop
@@ -369,6 +452,9 @@ class Engine:
                 changed=tuple(n for n in new if n in old and new[n] != old[n]),
             )
             for name in change.removed:
+                if self.investigations is not None:
+                    self.investigations.cancel(name)
+                self._history.pop(name, None)
                 self._failures.pop(name, None)
                 self._unready_since.pop(name, None)
                 self._conflicts.discard(name)
@@ -377,7 +463,7 @@ class Engine:
                 self._exit_alerted.discard(name)
                 self._frozen_reported.discard(name)
                 if name in self._open_alerts:
-                    self._open_alerts.discard(name)
+                    self._close_alert(name)
                     try:
                         await self.alerter.resolve(name, "removed from policy")
                     except Exception as exc:  # a failing alert channel must not block a reload
@@ -451,7 +537,7 @@ class Engine:
             self._conflicts.discard(target.name)
             self._blocked.discard(target.name)
             if target.name in self._open_alerts:
-                self._open_alerts.discard(target.name)
+                self._close_alert(target.name)
                 self._record(node, target.name, "info", f"recovered: {result.detail}")
                 await self.alerter.resolve(target.name, result.detail)
             return TargetOutcome(target.name, True, result.detail, 0)
@@ -489,7 +575,7 @@ class Engine:
             await self._block(node, target.name, f"{result.detail}; {fault}")
         elif target.name not in self._open_alerts:
             self._open_alerts.add(target.name)
-            await self.alerter.fire(target.name, result.detail)
+            await self._fire(target.name, result.detail)
 
         action = await self._select_and_act(node, target, provider, n, fault)
         return TargetOutcome(target.name, False, result.detail, n, action)
@@ -522,7 +608,7 @@ class Engine:
         self._blocked.add(name)
         self._open_alerts.add(name)
         self._record(node, name, "breaker", f"withheld: {detail}")
-        await self.alerter.fire(name, detail)
+        await self._fire(name, detail)
 
     async def _save_breaker(
         self, node: str, name: str, state: BreakerState, detail: str
@@ -557,7 +643,7 @@ class Engine:
         self._record(node, target.name, "conflict", detail)
         if target.name not in self._open_alerts or target.name not in self._conflicts:
             self._open_alerts.add(target.name)
-            await self.alerter.fire(target.name, detail)
+            await self._fire(target.name, detail)
         self._conflicts.add(target.name)
         action = None
         if target.remediations:
@@ -661,7 +747,7 @@ class Engine:
             if unsaved is not None:
                 return breaker, ActionOutcome(action, ActionStatus.withheld, unsaved)
             self._record(node, target.name, "breaker", f"tripped: {breaker.detail}")
-            await self.alerter.fire(target.name, f"restart breaker tripped: {breaker.detail}")
+            await self._fire(target.name, f"restart breaker tripped: {breaker.detail}")
             return breaker, ActionOutcome(action, ActionStatus.tripped, breaker.detail)
         left = breaker.backoff_left(target.breaker, now)
         if left > 0:
@@ -763,7 +849,7 @@ class Engine:
     async def _send(self, name: str, alerts: list[str]) -> None:
         for detail in alerts:
             try:
-                await self.alerter.fire(name, detail)
+                await self._fire(name, detail)
             except Exception as exc:  # a failing alert channel must not block supervision
                 # The message may quote the channel's URL, which is a secret.
                 self._record(OWNED, name, "error", f"alert failed: {type(exc).__name__}")
@@ -799,7 +885,7 @@ class Engine:
         if self.clock() - child.started_at >= target.probe.interval:
             self._failures.pop(name, None)
             if name in self._open_alerts:
-                self._open_alerts.discard(name)
+                self._close_alert(name)
                 self._record(OWNED, name, "info", f"recovered: {detail}")
                 try:
                     await self.alerter.resolve(name, detail)

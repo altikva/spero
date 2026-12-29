@@ -293,6 +293,7 @@ async def watch(
         if scheduler.running:
             scheduler.shutdown(wait=False)
         try:
+            await engine.close_investigations()
             if owned is not None:
                 await owned.close()
         finally:  # last, so that it includes how the owned processes ended

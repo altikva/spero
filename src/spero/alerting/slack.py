@@ -18,9 +18,12 @@ from __future__ import annotations
 import httpx
 
 from spero.alerting.base import Alerter
+from spero.investigators.base import Report
 
 # A bounded timeout so a hung endpoint can never stall a supervision cycle.
 DEFAULT_TIMEOUT = 5.0
+# Slack cuts longer messages.
+MAX_REPORT = 3500
 
 
 class SlackAlerter(Alerter):
@@ -33,6 +36,15 @@ class SlackAlerter(Alerter):
 
     async def resolve(self, target: str, detail: str) -> None:
         await self._post(f":white_check_mark: *{target}* recovered: {detail}")
+
+    async def report(self, target: str, report: Report, *, recovered: bool = False) -> None:
+        text = report.as_text()
+        if len(text) > MAX_REPORT:
+            text = text[:MAX_REPORT] + "\n(cut; the whole report is in `spero investigations`)"
+        # A report quotes logs: escaped, they cannot mention people or hide a link.
+        text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        since = " (recovered since)" if recovered else ""
+        await self._post(f":mag: *{target}*{since}: {text}")
 
     async def _post(self, text: str) -> None:
         try:

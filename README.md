@@ -82,6 +82,8 @@ spero stop nginx --reason upgrade  # stop supervising on purpose (no probe, fix 
 spero start nginx                  # supervise it again
 spero ask "what flapped today?"    # natural-language query over the event history
 spero diagnose nginx               # LLM root-cause sketch for a target
+spero investigate nginx            # ask the target's investigator for a report now
+spero investigations               # the latest investigations and their reports
 spero forecast disk-root           # predictive: when a disk crosses a threshold
 spero serve                        # run the control-plane API on :8800
 spero --version
@@ -230,6 +232,9 @@ are set). The channel is used by `run`, `watch`, `serve`, and the dial-home `age
 Email is available from Python only (`spero.alerting.EmailAlerter`, SMTP with optional
 STARTTLS and login): no setting turns it on for the commands.
 
+A channel also receives the report of an [investigation](#investigations): the webhook
+gets `"event": "report"` with the whole report, Slack a text cut at 3,500 characters.
+
 ### Waiting before acting on a target that is not ready
 
 ```yaml
@@ -259,6 +264,72 @@ second reading, 30 s later than with `unready_grace_s: 0`.
 - `spero watch`, `top`, `serve` and `agent` apply the delay. `spero run` ignores it:
   a single check cannot wait, so it alerts at the first reading.
 - The delay is kept in memory and starts again when the process restarts.
+
+## Investigations
+
+When an alert opens, Spero can ask for the cause. An investigator receives what Spero
+knows about the failure and returns a report: a summary, a probable cause, evidence, a
+suggested next step, and what it could not read.
+
+```yaml
+investigators:
+  oncall:
+    type: command
+    params:
+      command: [/usr/local/bin/find-cause, --json]
+      pass_env: [PATH, HOME]     # the only variables taken from Spero's environment
+      env: {REGION: eu}          # optional, added to those
+      cwd: /srv/tools            # optional
+    timeout_s: 900               # default
+investigation_limits: {concurrent: 2, per_day: 10}   # defaults, for the whole policy
+targets:
+  - name: orders
+    provider: k8s:/shop
+    probe: {type: deployment, params: {name: orders}}
+    investigate:
+      by: oncall
+      cooldown_s: 3600           # default
+      context: {service: orders} # yours, handed over as is
+```
+
+`command` runs a program of yours, without a shell. It reads the incident as JSON on its
+standard input and writes one report as JSON on its standard output:
+
+```json
+{"version": 1, "id": "6f1c...", "target": "orders", "provider": "k8s:/shop",
+ "probe": "deployment", "detail": "0/2 ready", "detected_at": "2026-12-29T10:00:00+00:00",
+ "failures": 1, "events": [{"at": "...", "kind": "probe_fail", "detail": "[1] 0/2 ready"}],
+ "context": {"service": "orders"}}
+```
+
+```json
+{"version": 1, "status": "completed", "summary": "The new image cannot start.",
+ "probable_cause": "DB_URL is not set since the last rollout.",
+ "evidence": [{"source": "pod logs", "query": "app=orders", "at": "2026-12-29T09:59:41Z",
+               "excerpt": "KeyError: DB_URL"}],
+ "next_step": "Set DB_URL or roll back.", "not_read": ["database logs"]}
+```
+
+`status` is `completed`, `inconclusive` (the cause was not found) or `failed`. Only
+`status` and `summary` are required. A non-zero exit code, an invalid report or a timeout
+counts as a failed investigation; the program and what it started in its process group are
+then killed.
+
+- **Nothing acts on a report.** It is text for a human: it never triggers a remediation
+  and is not given to `--ai-approve`. A report quotes logs, which others can write to.
+- There is one investigation per open alert. The cooldown and the daily limit are counted
+  in the [state store](#the-state-store), so a restart does not reset them. An investigation
+  that cannot be recorded does not run.
+- The alert is not delayed, and supervision goes on meanwhile. If the target recovers, an
+  investigation that is waiting for a slot is dropped and one that is running ends
+  normally. `spero stop` ends it.
+- `spero watch` and `spero serve` start investigations. `run`, `top` and `agent` do not.
+  When `serve` cannot write the default store, the limits are kept in memory only.
+- `spero investigate <target>` asks for one now, past the limits, and prints it.
+  `spero investigations [target]` and `GET /investigations` show the latest ones.
+- Likely secrets are removed from the incident details and from the report. This is
+  best-effort, like [redaction](#data-egress-and-privacy) elsewhere;
+  `SPERO_REDACT_INVESTIGATIONS=0` turns it off. `context` is not touched.
 
 ## The state store
 
@@ -316,6 +387,8 @@ turn on:
   include command output. With no key, spero uses the `NullLLM` fallback and sends
   nothing to a model.
 - **Alerts**: a webhook or Slack receives the target name and the failure detail.
+- **Investigations**: a target with `investigate` hands the failure, its last 20 events
+  and your `context` to the program you name, and the report goes to the alert channel.
 - **Fleet**: `spero agent` sends its status and its events to the owner you name.
 - **API pages**: `/docs` and `/redoc`, served by `spero serve` and `spero owner`, make
   the browser that opens them load files from third parties (jsDelivr, the FastAPI

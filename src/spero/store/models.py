@@ -44,7 +44,7 @@ class Event(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     node: Mapped[str] = mapped_column(String(255), index=True)
     target: Mapped[str] = mapped_column(String(255), index=True)
-    # probe_fail | conflict | remediation | breaker | error | info
+    # probe_fail | conflict | remediation | breaker | investigation | stop | error | info
     kind: Mapped[str] = mapped_column(String(32), index=True)
     detail: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(
@@ -80,3 +80,16 @@ class CleanExitRow(Base):
 
     target: Mapped[str] = mapped_column(String(255), primary_key=True)
     exited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class InvestigationRow(Base):
+    """One investigation (see ``spero.core.investigate``). No report: running, or cut short."""
+
+    __tablename__ = "investigation"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    target: Mapped[str] = mapped_column(String(255), index=True)
+    investigator: Mapped[str] = mapped_column(String(255))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    report: Mapped[str] = mapped_column(Text, default="")  # JSON

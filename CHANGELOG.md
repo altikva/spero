@@ -16,6 +16,21 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Investigations**: a target can name an investigator with `investigate`. When an
+  alert opens, `spero watch` and `spero serve` hand it the failure and send its report
+  to the alert channel. The first type, `command`, runs a program of yours that reads
+  JSON and writes JSON. Limits: one per open alert, a cooldown per target, a number at
+  a time and per day. A report never triggers a remediation. New commands
+  `spero investigate` and `spero investigations`, new route `GET /investigations`, new
+  `investigation` table in the store. See the README and ADR-0002.
+
+### Fixed
+
+- Text in square brackets in an event no longer disappears from the event panel of
+  `spero top`.
+
 ## [0.7.0] - 2026-12-29
 
 ### Added

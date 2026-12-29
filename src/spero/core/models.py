@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 
 class Autonomy(StrEnum):
@@ -81,6 +81,37 @@ class BreakerSpec(BaseModel):
     backoff: BackoffSpec | None = None
 
 
+class InvestigatorSpec(BaseModel):
+    """Who looks for the cause of a failure. Declared once, named by the targets."""
+
+    type: str
+    params: dict[str, object] = Field(default_factory=dict)
+    timeout_s: float = Field(default=900, gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _validate_buildable(self) -> InvestigatorSpec:
+        from spero.investigators import build_investigator
+
+        build_investigator(self)  # raises on unknown type / bad params
+        return self
+
+
+class InvestigationLimits(BaseModel):
+    """Bounds shared by every target of the policy."""
+
+    concurrent: int = Field(default=2, ge=1)
+    per_day: int = Field(default=10, ge=0)
+
+
+class InvestigateSpec(BaseModel):
+    """Ask for an investigation when an alert opens on the target."""
+
+    by: str  # a name under the policy's ``investigators``
+    cooldown_s: float = Field(default=3600, ge=0, allow_inf_nan=False)
+    # Handed to the investigator as is, to help it find the service.
+    context: dict[str, JsonValue] = Field(default_factory=dict)
+
+
 class TargetPolicy(BaseModel):
     name: str
     # "local", "owned", "ssh:[user@]host[:port]" or "k8s:[context][/namespace]"
@@ -91,6 +122,11 @@ class TargetPolicy(BaseModel):
     # Seconds a target must read as not ready, without interruption, before it is
     # acted on. Unset takes the probe's default.
     unready_grace_s: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    investigate: InvestigateSpec | None = None
+
+    @property
+    def investigate_by(self) -> str:
+        return self.investigate.by if self.investigate is not None else ""
 
     @field_validator("provider")
     @classmethod
@@ -169,6 +205,8 @@ class Policy(BaseModel):
     version: int = 1
     frozen: bool = False  # global action freeze
     targets: list[TargetPolicy] = Field(default_factory=list)
+    investigators: dict[str, InvestigatorSpec] = Field(default_factory=dict)
+    investigation_limits: InvestigationLimits = Field(default_factory=InvestigationLimits)
 
     @model_validator(mode="after")
     def _unique_target_names(self) -> Policy:
@@ -176,4 +214,14 @@ class Policy(BaseModel):
         dupes = {n for n in names if names.count(n) > 1}
         if dupes:
             raise ValueError(f"duplicate target names: {sorted(dupes)}")
+        return self
+
+    @model_validator(mode="after")
+    def _known_investigators(self) -> Policy:
+        for target in self.targets:
+            if target.investigate is not None and target.investigate.by not in self.investigators:
+                raise ValueError(
+                    f"target {target.name!r} asks for investigator {target.investigate.by!r}, "
+                    f"which the policy does not declare (has {sorted(self.investigators)})"
+                )
         return self
