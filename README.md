@@ -113,7 +113,8 @@ endpoints above instead of probing locally:
 
 ![spero top --remote observing a worker](assets/spero-top-remote.svg)
 
-Every route except `/health` is guarded by a bearer token when `SPERO_API_TOKEN`
+Every route except `/health` and the generated API pages (`/docs`, `/redoc`,
+`/openapi.json`) is guarded by a bearer token when `SPERO_API_TOKEN`
 is set (empty means auth off, the localhost default); pass it to an observer with
 `spero top --remote <url> --token <token>`.
 
@@ -223,9 +224,11 @@ Limits:
 ## Alerting
 
 Spero fires on first failure, unless a delay applies (below), and resolves on
-recovery. `NullAlerter` is the default; configure email (SMTP with optional STARTTLS + login), a generic JSON webhook
-(`SPERO_ALERT_WEBHOOK_URL`), or Slack (`SPERO_SLACK_WEBHOOK_URL`). The channel is
-used by `run`, `watch`, `serve`, and the dial-home `agent`.
+recovery. `NullAlerter` is the default. Configure a generic JSON webhook
+(`SPERO_ALERT_WEBHOOK_URL`) or Slack (`SPERO_SLACK_WEBHOOK_URL`, which wins when both
+are set). The channel is used by `run`, `watch`, `serve`, and the dial-home `agent`.
+Email is available from Python only (`spero.alerting.EmailAlerter`, SMTP with optional
+STARTTLS and login): no setting turns it on for the commands.
 
 ### Waiting before acting on a target that is not ready
 
@@ -304,14 +307,35 @@ See [deploy/k8s/README.md](./deploy/k8s/README.md).
 
 ## Data egress and privacy
 
-With `ANTHROPIC_API_KEY` set, `spero ask`, `spero diagnose`, and `--ai-approve`
-send text to Anthropic's API: the question, target names, remediation params, and
-recorded event details (which can include command output). Event details are also
-stored in the local sqlite database. With no key, spero uses the `NullLLM` fallback
-and nothing leaves the host. To scrub likely secrets/PII from event text before it
-is sent to the model, set `SPERO_REDACT_EVENTS=1` (best-effort; see
-`src/spero/ai/redact.py`). The control-plane endpoints that expose object YAML and
-pod logs are token-guarded; see [deploy/k8s/README.md](./deploy/k8s/README.md).
+Spero sends no usage data to its authors. What leaves the host depends on what you
+turn on:
+
+- **AI**: with the `ai` extra and `ANTHROPIC_API_KEY` set, `spero ask`, `spero diagnose`
+  and `--ai-approve` send text to Anthropic's API: the question, target names,
+  remediation params (`env` values are masked), and recorded event details, which can
+  include command output. With no key, spero uses the `NullLLM` fallback and sends
+  nothing to a model.
+- **Alerts**: a webhook or Slack receives the target name and the failure detail.
+- **Fleet**: `spero agent` sends its status and its events to the owner you name.
+- **API pages**: `/docs` and `/redoc`, served by `spero serve` and `spero owner`, make
+  the browser that opens them load files from third parties (jsDelivr, the FastAPI
+  site, and Google Fonts for `/redoc`).
+
+Your probes, remediations and providers also reach whatever your policy names.
+
+`SPERO_REDACT_EVENTS=1` scrubs likely secrets and personal data from event text before
+`spero ask` and `spero diagnose` send it to the model. It is off by default and
+best-effort (see `src/spero/ai/redact.py`). It does not touch the question, target
+names, remediation params, alerts, or what an agent sends to its owner.
+
+`run`, `watch` and `top --store` also record event details in the database set by
+`SPERO_DATABASE_URL`, a local sqlite file by default. Spero never deletes them: remove
+old events yourself if you need a retention limit.
+
+The control-plane endpoints that expose object YAML and pod logs ask for a token only
+when `SPERO_API_TOKEN` is set. Without it they are open to anyone who can reach the
+port. `serve` listens on `127.0.0.1` unless you change it; the Kubernetes manifests
+listen on every address, see [deploy/k8s/README.md](./deploy/k8s/README.md).
 
 ## From source
 
