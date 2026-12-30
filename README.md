@@ -370,6 +370,7 @@ Logs are off unless `reads` names them: they can hold personal data, and what is
 to the model's provider. Without them, the message an ended container left is hidden too,
 since Kubernetes can put the end of the log there. On a host target the model has only the
 incident and its last events.
+Events stay, and one about a failed probe can quote what the probe's command printed.
 
 One reading is cut at 20,000 characters, after likely secrets are masked. A turn of the
 model gets 5 readings and 45,000 characters at most.
@@ -386,7 +387,7 @@ Access to the model is a setting of the machine, shared with `ask`, `diagnose` a
 | `ANTHROPIC_API_KEY` | key for Anthropic's API |
 | `SPERO_AI_PLATFORM=vertex` | go through Google Cloud, with its application default credentials and no key |
 | `SPERO_AI_PROJECT`, `SPERO_AI_REGION` | the Google Cloud project, and the region (default `global`) |
-| `SPERO_AI_MODEL` | default `claude-opus-5-5` |
+| `SPERO_AI_MODEL` | one model for every use. Default: `claude-opus-5-5` for an investigation, `claude-sonnet-4-6` elsewhere |
 
 ### Limits and safety
 

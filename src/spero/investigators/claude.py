@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 
+DEFAULT_MODEL = "claude-opus-5-5"
 _SUBMIT = "submit_report"
 _CALL_TIMEOUT_S = 300.0
 # Of one turn: tokens are counted after a call, and one answer can ask for many readings.
@@ -94,7 +95,7 @@ class ClaudeInvestigator(Investigator):
         for name, value, least in (("max_turns", max_turns, 2), ("max_tokens", max_tokens, 1)):
             if not isinstance(value, int) or isinstance(value, bool) or value < least:
                 raise TypeError(f"{name} must be a whole number, {least} or more")
-        self.model = model or settings.ai_model
+        self.model = model or settings.ai_model or DEFAULT_MODEL
         self.effort: Effort = effort
         self.max_turns = max_turns
         self.max_tokens = max_tokens  # in and out, over the whole investigation

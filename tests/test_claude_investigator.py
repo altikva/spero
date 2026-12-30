@@ -588,8 +588,16 @@ async def test_a_model_that_fails_says_so(model: Callable[..., Model]) -> None:
     model(([], "refusal"))
     with pytest.raises(LLMError, match="refusal"):
         await AnthropicLLM().complete("why?")
-    model(([{"type": "text", "text": "disk full"}], "end_turn"))
+    api = model(([{"type": "text", "text": "disk full"}], "end_turn"))
     assert await AnthropicLLM().complete("why?") == "disk full"
+    assert api.requests[-1]["model"] == "claude-sonnet-4-6"  # an upgrade changes no bill
+
+
+def test_one_setting_changes_every_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "ai_model", "claude-haiku-5-5")
+    assert ClaudeInvestigator().model == "claude-haiku-5-5"
+    assert ClaudeInvestigator(model="claude-opus-5-5").model == "claude-opus-5-5"
+    assert AnthropicLLM(api_key="k").model == "claude-haiku-5-5"
 
 
 def test_diagnose_reports_a_bad_key(

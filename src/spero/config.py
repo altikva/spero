@@ -36,7 +36,9 @@ class Settings(BaseSettings):
     # default: a report quotes logs, and its summary is sent to the alert channel.
     redact_investigations: bool = True
     # The model behind `ask`, `diagnose`, `--ai-approve` and the `claude` investigator.
-    ai_model: str = "claude-opus-5-5"
+    # Empty takes the default of each use: `ai.llm.DEFAULT_MODEL` for ask, diagnose and
+    # --ai-approve, `investigators.claude.DEFAULT_MODEL` for an investigation.
+    ai_model: str = ""
     # Where the model is reached: "anthropic" (ANTHROPIC_API_KEY) or "vertex" (Google
     # Cloud's own credentials, with the project below and the `vertex` extra).
     ai_platform: Literal["anthropic", "vertex"] = "anthropic"

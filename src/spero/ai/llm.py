@@ -21,6 +21,7 @@ from spero.config import settings
 if TYPE_CHECKING:
     from anthropic import AsyncAnthropic, AsyncAnthropicVertex
 
+DEFAULT_MODEL = "claude-sonnet-4-6"
 # Room for the model's reasoning as well as its answer: both count.
 MAX_TOKENS = 16_000
 
@@ -88,7 +89,7 @@ class AnthropicLLM:
     def __init__(self, *, model: str | None = None, api_key: str | None = None) -> None:
         # Bounded so a slow/hung API call can't stall a supervision tick.
         self._client = make_client(timeout=60.0, max_retries=1, api_key=api_key)
-        self.model = model or settings.ai_model
+        self.model = model or settings.ai_model or DEFAULT_MODEL
 
     async def complete(self, prompt: str, *, system: str | None = None) -> str:
         try:

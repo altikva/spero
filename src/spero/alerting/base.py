@@ -27,18 +27,28 @@ _ADDRESS = re.compile(
     r"|(?<![\w.-])[\w-]+(?:\.[\w-]+)*\.[a-z]{2,24}/\S*"
 )
 
+# A bare name that a chat client could take for a domain and turn into a link. Endings
+# that are no top-level domain are left as they are: files, units, cluster names.
+_NAME = re.compile(
+    r"(?i)(?<![\w-])((?:[\w-]+\.)*[\w-]+)\."
+    r"(?!(?:svc|local|internal|json|ya?ml|toml|xml|csv|txt|log|conf|cfg|lock|sql|db|sock|jar|"
+    r"js|ts|service|socket|timer)\b)"
+    r"(?=(?:[^\W\d_]{2,24}|xn--[\w-]+)(?![\w-]|\.\w))"
+)
+
 
 def brief(report: Report) -> str:
     """The summary of ``report``, for an alert channel: bounded, without web addresses.
 
     A report can quote what an outsider wrote in a log. A channel makes an address
     clickable, and people trust what Spero posts there. The rest of the report,
-    excerpts included, stays in Spero.
+    excerpts included, stays in Spero. A bare name such as ``evil.example`` is kept
+    readable and no longer a link: ``evil[.]example``.
     """
     text = report.summary
     if len(text) > MAX_SUMMARY:
         text = f"{text[:MAX_SUMMARY]} [cut]"
-    return _ADDRESS.sub("[address removed]", text)
+    return _NAME.sub(r"\1[.]", _ADDRESS.sub("[address removed]", text))
 
 
 def where_to_read(target: str) -> str:
