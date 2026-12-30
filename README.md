@@ -378,6 +378,7 @@ curl -X POST http://127.0.0.1:8800/sessions/report \
 | Field | Values |
 |-------|--------|
 | `id`, `tool`, `name` | letters, digits, dots and hyphens, 64 at most; `name` is optional |
+| `account` | a number that tells the accounts of a machine apart, optional; never an address or a name |
 | `state` | `working`, `idle`, `waiting`, `ended`, `stopped` (ended on purpose), `unknown` (could not be read) |
 | `waiting_for` | `permission`, `question`, `limit` (an account limit), `other` |
 | `since` | when the state began, with its time zone; without it, when Spero first saw it |
@@ -395,8 +396,9 @@ not fit is refused alone, and the answer says which one and why.
 - Without a `sessions` block, or while no token exists, `/sessions/report` answers 404.
 - Waiting time is measured at the machine's last report, so a laptop that sleeps does not
   raise an alert for each of its sessions.
-- An account limit stops many sessions at once, and so does a state that cannot be read.
-  Both give a single alert per machine, once `waiting_s` has passed.
+- An account limit stops many sessions at once: it gives one alert per account and per
+  machine, once `waiting_s` has passed. States that cannot be read give one per machine.
+- `unknown` closes no alert: nobody knows whether the session still waits.
 - A report holds at most 500 sessions and 256 KB, and a machine sends at most 60 a minute.
 - The list and the open alerts are in the [state store](#the-state-store) and survive a
   restart. With a `sessions` block, `serve` refuses to start on a store it cannot write.

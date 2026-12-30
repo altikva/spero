@@ -44,8 +44,12 @@ machine that runs them.
   declare the sessions of another one ended.
 - **No free text.** A prompt, a command or a path would end up in the store and in the
   alert channel. Refusing them is easier to check than cleaning them.
-- **One alert for what hits a whole machine.** An account limit stops every session of the
-  account, and a changed file format makes all of them unreadable.
+- **One alert for what hits many sessions.** An account limit stops every session of the
+  account, and a changed file format makes all of them unreadable. The first gives one alert
+  per account and per machine, so that a second account at its limit is not hidden by the
+  first. Accounts are numbers that mean nothing outside the machine.
+- **Not knowing is not good news.** `unknown` neither opens nor closes the alert of a waiting
+  session, and a session that left the list is `lost`, which is not `ended`.
 
 ## Consequences
 
