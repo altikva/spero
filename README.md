@@ -356,11 +356,13 @@ nothing that writes, and it cannot name another object, namespace or cluster.
 
 | `reads` | What the model can ask for |
 |---|---|
-| `kubernetes` | the supervised object (environment values masked), the state of its pods, their events |
-| `kubernetes-logs` | up to 500 of the latest log lines of its pods, or of the containers before a crash |
+| `kubernetes` | the supervised object (values of environment variables, arguments and probe headers masked), the state of its pods, their events |
+| `kubernetes-logs` | up to 500 of the latest log lines of its pods, or of the containers before a crash: 6 containers at once, the pods in the worst state first |
 
 Spero reads with its own `kubectl` access, which needs `get` and `list` on the object, `pods`
 and `events`, and on `pods/log` for the logs. What it is refused is reported as not read.
+The role in [`deploy/k8s/base`](./deploy/k8s/README.md) grants neither `events` nor
+`pods/log`: add them if you want those readings in the cluster.
 
 Logs are off unless `reads` names them: they can hold personal data, and what is read goes
 to the model's provider. Without them, the message an ended container left is hidden too,
@@ -381,7 +383,7 @@ A target can also name the Cloud Run service behind it, whatever its probe is:
 
 | `cloud_run.reads` | What the model can ask for | Permissions Spero needs |
 |---|---|---|
-| `logs` | up to 200 log entries, by time, severity and text, without callers' addresses or query strings | `roles/logging.viewAccessor` on one log view, see below |
+| `logs` | up to 200 log entries, by time, severity and text, without public IP addresses or query strings | `roles/logging.viewAccessor` on one log view, see below |
 | `metrics` | requests by response class, 95th percentile latency, instances, memory and processor, over 7 days at most | `monitoring.timeSeries.list` |
 | `revisions` | the service and its last 10 revisions: conditions, image, limits, traffic, without environment variables | `run.services.get`, `run.revisions.list` |
 
@@ -398,13 +400,17 @@ holds nothing else:
   `cloud_run`: `log_view: projects/my-project/locations/europe-west1/buckets/my-bucket/views/orders`.
   Without `log_view`, Spero reads the project's logs and filters them itself, which takes
   `roles/logging.viewer`: every service's logs are then open to that identity.
+  Public IP addresses and query strings are also taken out of text and JSON entries, by
+  their shape: like the masking of secrets, this is best-effort.
 - `run.revisions.list` returns the values of environment variables. Spero drops them, but
   the identity can read them: keep secrets in Secret Manager, or leave `revisions` out.
 - For production, use a separate identity with no permission on logs, and `metrics` alone
   or with `revisions`. A mistake in the policy then opens nothing.
 
-One reading is cut at 20,000 characters. The report ends with the tokens used, which is what
-the investigation costs. `max_tokens` is checked after each call to the model, which then
+One reading is cut at 20,000 characters, after likely secrets are masked. A turn of the
+model gets 5 readings and 45,000 characters at most.
+
+The report ends with the tokens used, which is what the investigation costs. `max_tokens` is checked after each call to the model, which then
 gets one last call to give its report, so an investigation can go past it.
 
 Access to the model is a setting of the machine, shared with `ask`, `diagnose` and

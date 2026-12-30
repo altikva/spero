@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -70,7 +71,7 @@ LOGS = {
                 "userAgent": "curl",
             },
         },
-        {"timestamp": "2026-12-29T10:00:00Z", "textPayload": "x" * 3000},
+        {"timestamp": "2026-12-29T10:00:00Z", "textPayload": "x " * 1500},
     ]
 }
 SERIES = {
@@ -133,7 +134,7 @@ def _scope(**kw: object) -> dict[str, object]:
 async def _read(kind: str, **args: object) -> str:
     reads = cloud_run.cloud_run_reads(CloudRunScope.model_validate(_scope()))
     read = next(r for r in reads if r.name == f"cloud_run_{kind}")
-    return await read.run(read.args.model_validate(args))
+    return await read.text(read.args.model_validate(args), redact=True)
 
 
 async def test_logs_are_asked_for_one_service_and_a_bounded_window(google: Google) -> None:
@@ -157,7 +158,7 @@ async def test_logs_are_asked_for_one_service_and_a_bounded_window(google: Googl
 async def test_logs_go_through_the_named_view_and_stay_filtered(google: Google) -> None:
     view = "projects/my-project/locations/europe-west1/buckets/orders/views/orders-only"
     reads = cloud_run.cloud_run_reads(CloudRunScope.model_validate(_scope(log_view=view)))
-    await reads[0].run(reads[0].args.model_validate({}))
+    await reads[0].text(reads[0].args.model_validate({}), redact=True)
     sent = json.loads(google.requests[0].content)
     assert sent["resourceNames"] == [view]
     assert 'resource.labels.service_name="orders"' in sent["filter"]
@@ -172,6 +173,88 @@ async def test_logs_are_short_lines_in_order_without_the_caller(google: Google) 
     assert "orders-2" in lines[2]
     for hidden in ("token=abc", "203.0.113.9", "curl"):
         assert hidden not in "".join(lines)
+
+
+def _say(google: Google, *payloads: object) -> None:
+    entries = [
+        {"textPayload" if isinstance(p, str) else "jsonPayload": p, "timestamp": "T"}
+        for p in payloads
+    ]
+    google.answer = lambda request: httpx.Response(200, json={"entries": entries})
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '203.0.113.9:0 - "GET /pay?code=HIDE HTTP/1.1" 500',
+        "GET https://orders.example/pay?code=HIDE&state=HIDE from 2001:db8::9",
+        "GET /pay?HIDE 500 [203.0.113.9]",
+        r'{"url": "/pay?code=HIDE\u0026state=HIDE", "ip": "203.0.113.9"}',
+        {"msg": "GET /pay?code=HIDE", "client": "::ffff:203.0.113.9"},
+        {"request": {"query_string": "code=HIDE", "path": "/pay", "ip": "2001:db8::9"}},
+    ],
+)
+async def test_callers_are_left_out_of_any_payload(google: Google, payload: object) -> None:
+    _say(google, payload)
+    text = await _read("logs")
+    assert "/pay" in text
+    for hidden in ("HIDE", "203.0.113", "2001:db8"):
+        assert hidden not in text
+
+
+async def test_what_explains_a_failure_is_kept(google: Google) -> None:
+    said = "10:00:01 v1.2.3 connect 10.8.0.5:5432 refused, [::1]:8080 up, why? std::bad_alloc"
+    _say(google, said)
+    assert said in await _read("logs")
+
+
+async def test_an_entry_is_masked_before_it_is_cut(google: Google) -> None:
+    long = "a " * 480 + "eyJhbGciOiJIUzI1NiJ9." + "b" * 60 + "." + "c" * 60
+    _say(google, long, {"password": "hunter2 secret", "msg": "KeyError"}, "d" * 300_000)
+    text = await _read("logs")
+    assert "eyJ" not in text
+    assert "hunter2" not in text
+    assert "KeyError" in text
+    assert max(len(line) for line in text.splitlines()) <= 1000 + len(" [cut]")
+
+
+async def test_nothing_found_does_not_read_as_no_error(google: Google) -> None:
+    google.answer = lambda request: httpx.Response(200, json={})
+    assert "min_severity DEFAULT" in await _read("logs")
+    assert await _read("logs", min_severity="DEFAULT") == "no entry matches"
+
+
+async def test_the_latest_revisions_are_found_on_any_page(google: Google) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        if not request.url.path.endswith("revisions"):
+            return httpx.Response(200, json=SERVICE)
+        page = int(request.url.params.get("pageToken", "1"))
+        one = {"name": f"r/orders-{page}", "createTime": f"2026-12-0{page}T00:00:00Z"}
+        body = {"revisions": [one]}
+        if page < last:
+            body["nextPageToken"] = str(page + 1)  # type: ignore[assignment]
+        return httpx.Response(200, json=body)
+
+    google.answer = answer
+    last = 3
+    text = await _read("revisions")
+    assert text.index("orders-3") < text.index("name: orders-1")
+    assert "not_listed" not in text
+    last = 99
+    assert "not_listed" in await _read("revisions")
+
+
+async def test_credentials_that_do_not_answer_end_the_reading(
+    google: Google, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+    monkeypatch.setattr(cloud_run, "_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(cloud_run, "_google_signer", lambda: lambda m, u: release.wait(5))
+    try:
+        with pytest.raises(ReadError, match=r"no answer after 0\.05 s"):
+            await _read("logs")
+    finally:
+        release.set()
 
 
 @pytest.mark.parametrize(

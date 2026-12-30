@@ -17,7 +17,10 @@ they may do is decided by IAM, so give them the few permissions the README lists
 from __future__ import annotations
 
 import asyncio
+import functools
+import ipaddress
 import json
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -28,7 +31,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from spero.core.models import CloudRunScope
-from spero.investigators.reads import NoArgs, Read, ReadError, cut
+from spero.investigators.reads import NoArgs, Read, ReadError
 
 # The one scope that every kind of application default credentials accepts.
 _SCOPE = "https://www.googleapis.com/auth/cloud-platform"
@@ -37,6 +40,8 @@ _MONITORING = "https://monitoring.googleapis.com/v3"
 _RUN = "https://run.googleapis.com/v2"
 _TIMEOUT_S = 30.0
 _MAX_LINE = 1000
+_MAX_ENTRY = 8000  # of one entry, before it is masked and cut to a line
+_MAX_PAGES = 10  # of 100 revisions
 _MAX_POINTS = 60  # per series
 
 
@@ -60,7 +65,10 @@ class _Window(BaseModel):
 
 
 class LogArgs(_Window):
-    min_severity: Literal["DEFAULT", "INFO", "WARNING", "ERROR", "CRITICAL"] = "WARNING"
+    min_severity: Literal["DEFAULT", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(
+        default="WARNING",
+        description="DEFAULT means every entry, those without a severity included.",
+    )
     # Goes into a filter between quotes, hence nothing that could close them.
     contains: str = Field(
         default="",
@@ -97,9 +105,12 @@ def cloud_run_reads(scope: CloudRunScope) -> list[Read]:
         "logs": Read(
             "cloud_run_logs",
             "Log entries of the Cloud Run service, oldest first: application output, requests "
-            "and platform messages.",
+            "and platform messages. Plain text that the service prints usually has no severity, "
+            "a stack trace included: only min_severity DEFAULT shows it.",
             service.read_logs,
             LogArgs,
+            keep_end=True,
+            max_line=_MAX_LINE,
         ),
         "metrics": Read(
             "cloud_run_metrics",
@@ -147,9 +158,15 @@ class _CloudRun:
             },
         )
         entries = data.get("entries") or []
-        if not entries:
+        if entries:
+            return "\n".join(_entry(e) for e in reversed(entries))
+        if args.min_severity == "DEFAULT":
             return "no entry matches"
-        return cut("\n".join(_entry(e) for e in reversed(entries)), keep_end=True)
+        return (
+            f"no entry at {args.min_severity} or above. This does not mean that nothing went "
+            "wrong: entries without a severity, such as a printed stack trace, are not counted "
+            "here. Read again with min_severity DEFAULT."
+        )
 
     async def read_metrics(self, args: MetricArgs) -> str:
         name, aligner, reducer, label = _METRICS[args.metric]
@@ -183,20 +200,19 @@ class _CloudRun:
                 f"  {_get(p, 'interval', 'endTime')} {_number(p.get('value') or {})}"
                 for p in reversed(one.get("points") or [])
             ]
-        return cut("\n".join(lines))
+        return "\n".join(lines)
 
     async def read_revisions(self, _: NoArgs) -> str:
         scope = self.scope
         url = f"{_RUN}/projects/{scope.project}/locations/{scope.region}/services/{scope.service}"
         service, listed = await asyncio.gather(
             self._session.call("GET", url),
-            self._session.call("GET", f"{url}/revisions", params={"pageSize": "100"}),
+            self._list_revisions(f"{url}/revisions"),
         )
-        revisions = sorted(
-            listed.get("revisions") or [], key=lambda r: r.get("createTime") or "", reverse=True
-        )
+        found, complete = listed
+        revisions = sorted(found, key=lambda r: r.get("createTime") or "", reverse=True)
         # Named one by one: a revision also holds environment values and people's addresses.
-        shown = {
+        shown: dict[str, Any] = {
             "service": {
                 "updated": service.get("updateTime"),
                 "latest_ready_revision": _last(service.get("latestReadyRevision")),
@@ -229,7 +245,21 @@ class _CloudRun:
                 for r in revisions[:10]
             ],
         }
-        return cut(yaml.safe_dump(shown, sort_keys=False, allow_unicode=True))
+        if not complete:
+            shown["not_listed"] = "there are more revisions, some of which may be more recent"
+        return yaml.safe_dump(shown, sort_keys=False, allow_unicode=True, width=float("inf"))
+
+    async def _list_revisions(self, url: str) -> tuple[list[dict[str, Any]], bool]:
+        """The revisions, and whether these are all. The API promises no order."""
+        found: list[dict[str, Any]] = []
+        params = {"pageSize": "100"}
+        for _ in range(_MAX_PAGES):
+            page = await self._session.call("GET", url, params=params)
+            found += page.get("revisions") or []
+            if not page.get("nextPageToken"):
+                return found, True
+            params = {**params, "pageToken": str(page["nextPageToken"])}
+        return found, False
 
 
 class _Session:
@@ -241,7 +271,14 @@ class _Session:
 
     async def call(self, method: str, url: str, **kw: Any) -> dict[str, Any]:
         async with self._lock:  # one refresh of the token, not one per reading
-            headers = await asyncio.to_thread(self._headers, method, url)
+            try:
+                headers = await asyncio.wait_for(
+                    asyncio.to_thread(self._headers, method, url), _TIMEOUT_S
+                )
+            except TimeoutError:
+                raise ReadError(
+                    f"no Google Cloud credentials: no answer after {_TIMEOUT_S:g} s"
+                ) from None
         try:
             async with httpx.AsyncClient(timeout=_TIMEOUT_S) as client:
                 r = await client.request(method, url, headers=headers, **kw)
@@ -253,7 +290,7 @@ class _Session:
             data = None
         if r.status_code != 200:
             said = _get(data, "error", "message") or r.reason_phrase
-            raise ReadError(f"{urlsplit(url).netloc} answered {r.status_code}: {str(said)[:400]}")
+            raise ReadError(f"{urlsplit(url).netloc} answered {r.status_code}: {said}")
         if not isinstance(data, dict):
             raise ReadError(f"{urlsplit(url).netloc} did not return a JSON object")
         return data
@@ -266,9 +303,7 @@ class _Session:
         except ImportError:
             raise ReadError("Google Cloud needs an extra: pip install 'spero[gcp]'") from None
         except Exception as exc:
-            raise ReadError(
-                f"no Google Cloud credentials: {type(exc).__name__}: {str(exc)[:300]}"
-            ) from None
+            raise ReadError(f"no Google Cloud credentials: {type(exc).__name__}: {exc}") from None
 
 
 def _google_signer() -> Callable[[str, str], dict[str, str]]:
@@ -276,7 +311,7 @@ def _google_signer() -> Callable[[str, str], dict[str, str]]:
     from google.auth.transport.requests import Request
 
     credentials, _ = google.auth.default(scopes=[_SCOPE])
-    request = Request()
+    request = functools.partial(Request(), timeout=_TIMEOUT_S)
 
     def sign(method: str, url: str) -> dict[str, str]:
         headers: dict[str, str] = {}
@@ -324,7 +359,7 @@ def _conditions(conditions: list[Any]) -> list[dict[str, Any]]:
 
 
 def _entry(entry: dict[str, Any]) -> str:
-    """One line for a log entry. Callers' addresses and query strings are left out."""
+    """One line for a log entry, without public addresses nor query strings."""
     parts = [
         str(entry.get("timestamp") or "")[:23],
         str(entry.get("severity") or "DEFAULT"),
@@ -336,11 +371,71 @@ def _entry(entry: dict[str, Any]) -> str:
         parts.append(
             f"{http.get('requestMethod')} {path} {http.get('status')} {http.get('latency') or ''}"
         )
+    said = ""
     if entry.get("textPayload"):
-        parts.append(str(entry["textPayload"]))
+        said = str(entry["textPayload"])
     elif entry.get("jsonPayload"):
-        parts.append(json.dumps(entry["jsonPayload"], ensure_ascii=False))
+        said = json.dumps(_without_queries(entry["jsonPayload"]), ensure_ascii=False)
     elif isinstance(audit := entry.get("protoPayload"), dict):
-        parts.append(f"{audit.get('methodName')} {_get(audit, 'status', 'message') or ''}")
-    line = " ".join(" ".join(parts).splitlines())
-    return line if len(line) <= _MAX_LINE else f"{line[:_MAX_LINE]} [cut]"
+        said = f"{audit.get('methodName')} {_get(audit, 'status', 'message') or ''}"
+    if len(said) > _MAX_ENTRY:  # up to a space: a token cut in two is not recognized
+        said = said[:_MAX_ENTRY].rpartition(" ")[0] + " [cut]"
+    parts.append(_without_callers(said))
+    return " ".join(" ".join(parts).splitlines())
+
+
+# Up to a quote, escaped or not, or a space: a URL inside a sentence or a JSON string.
+_WORD = re.compile(r"""(?:[^\s"'<>\\]|\\(?!["']))+""")
+_IPV4 = re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w]|\.\d)")
+_IPV6 = re.compile(r"(?<![\w:.])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
+# Those of the service's own network say where it failed to connect, not who called.
+_OWN_NETWORKS = [
+    ipaddress.ip_network(n)
+    for n in (
+        "0.0.0.0/8",
+        "10.0.0.0/8",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "::/127",
+        "fc00::/7",
+        "fe80::/10",
+    )
+]
+
+
+def _without_callers(text: str) -> str:
+    """Without the public IP addresses and the query strings that can be recognized."""
+    text = _WORD.sub(_without_query, text)
+    return _IPV6.sub(_without_address, _IPV4.sub(_without_address, text))
+
+
+def _without_query(word: re.Match[str]) -> str:
+    before, mark, query = word[0].partition("?")
+    if mark and ("=" in query or (query and "/" in before)):
+        return f"{before}?[query]"
+    return word[0]
+
+
+def _without_address(found: re.Match[str]) -> str:
+    try:
+        address = ipaddress.ip_address(found[0])
+    except ValueError:  # a time, a version
+        return found[0]
+    own = any(address in n for n in _OWN_NETWORKS if n.version == address.version)
+    return found[0] if own else "[IP]"
+
+
+def _without_queries(data: Any) -> Any:
+    """Without the fields that hold a query string on its own."""
+    if isinstance(data, list):
+        return [_without_queries(v) for v in data]
+    if not isinstance(data, dict):
+        return data
+    return {
+        k: "[query]"
+        if re.sub(r"[^a-z]", "", str(k).lower()) in ("querystring", "queryparams", "rawquery")
+        else _without_queries(v)
+        for k, v in data.items()
+    }
