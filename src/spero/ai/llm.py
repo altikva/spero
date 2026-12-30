@@ -19,10 +19,18 @@ from typing import Protocol, runtime_checkable
 DEFAULT_MODEL = "claude-sonnet-4-6"
 
 
+class LLMError(Exception):
+    """A model is configured and did not answer. The message can be shown."""
+
+
 @runtime_checkable
 class LLMClient(Protocol):
     async def complete(self, prompt: str, *, system: str | None = None) -> str:
-        """Return the model's text answer, or '' if no model is available."""
+        """Return the model's text answer, or '' if no model is configured.
+
+        Raises :class:`LLMError` when a configured model cannot be reached or
+        does not answer.
+        """
         ...
 
 
@@ -31,6 +39,17 @@ class NullLLM:
 
     async def complete(self, prompt: str, *, system: str | None = None) -> str:
         return ""
+
+
+def explain(exc: Exception) -> str:
+    """One line on why a call to the model failed."""
+    status = getattr(exc, "status_code", None)
+    kind = type(exc).__name__ + (f" ({status})" if status else "")
+    # The SDK's message is the whole error document; its body holds the sentence.
+    body = getattr(exc, "body", None)
+    error = body.get("error") if isinstance(body, dict) else None
+    said = error.get("message") if isinstance(error, dict) else None
+    return " ".join(f"{kind}: {said or exc}".split())[:300]
 
 
 class AnthropicLLM:
@@ -51,6 +70,9 @@ class AnthropicLLM:
                 system=system or "You are an SRE assistant for the Spero supervision agent.",
                 messages=[{"role": "user", "content": prompt}],
             )
-        except Exception:
-            return ""
-        return "".join(block.text for block in message.content if block.type == "text")
+        except Exception as exc:
+            raise LLMError(explain(exc)) from exc
+        text = "".join(block.text for block in message.content if block.type == "text")
+        if not text.strip():
+            raise LLMError(f"{self.model} gave no answer (stop reason: {message.stop_reason})")
+        return text
