@@ -30,6 +30,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    TypeAdapter,
     ValidationError,
     field_validator,
 )
@@ -38,6 +39,7 @@ REPORT_VERSION = 1
 MAX_SESSIONS = 500  # in one report
 MAX_KEPT = 2000  # per machine, finished sessions included
 MAX_REPORTS_PER_MINUTE = 60  # per machine
+_TRIP_S = 5.0  # the longest a report travels
 
 # No free text: whatever a session sends can end up in an alert.
 LABEL_PATTERN = r"^[A-Za-z0-9.-]{1,64}$"
@@ -248,6 +250,21 @@ def parse_report(data: object) -> tuple[list[ReportedSession], list[dict[str, ob
     return list(good.values()), refused, refused_ids
 
 
+def clock_offset(data: object, now: float) -> float:
+    """How far the clock of the sender is ahead of this one, 0 if it does not say.
+
+    A few seconds are the time of the trip, and are left alone.
+    """
+    sent_at = data.get("sent_at") if isinstance(data, dict) else None
+    if sent_at is None:
+        return 0
+    try:
+        ahead = TypeAdapter(AwareDatetime).validate_python(sent_at).timestamp() - now
+    except (ValidationError, OverflowError, ValueError):
+        raise InvalidSessionReport("`sent_at` must be a date with its time zone") from None
+    return ahead if abs(ahead) > _TRIP_S else 0
+
+
 def merge(
     machine: str,
     known: Sequence[Session],
@@ -255,6 +272,7 @@ def merge(
     refused_ids: set[str],
     now: float,
     keep_ended_s: float,
+    offset: float = 0,
 ) -> tuple[list[Session], list[str]]:
     """What to save and which ids to delete, given the complete list a machine sent."""
     before = {s.id: s for s in known}
@@ -264,12 +282,13 @@ def merge(
         if r.state is SessionState.waiting:
             waiting_for = (r.waiting_for or WaitingFor.other).value
         old = before.get(r.id)
-        if r.since is not None:
-            since = min(r.since.timestamp(), now)  # a clock that runs ahead
-        elif old is not None and (old.state, old.waiting_for) == (r.state.value, waiting_for):
-            since = old.since
-        else:
-            since = now
+        same = old is not None and (old.state, old.waiting_for) == (r.state.value, waiting_for)
+        kept = old.since if old is not None and same else None
+        said = max(0.0, r.since.timestamp() - offset) if r.since is not None else None
+        if said is not None and said <= now and (kept is None or abs(said - kept) > _TRIP_S):
+            since = said
+        else:  # not said, still in the future, or the same up to the time of the trip
+            since = now if kept is None else kept
         session = Session(
             machine=machine,
             id=r.id,

@@ -29,11 +29,11 @@ class WebhookAlerter(Alerter):
         self.url = url
         self.timeout = timeout
 
-    async def fire(self, target: str, detail: str) -> None:
-        await self._post({"event": "fire", "target": target, "detail": detail})
+    async def fire(self, target: str, detail: str) -> bool:
+        return await self._post({"event": "fire", "target": target, "detail": detail})
 
-    async def resolve(self, target: str, detail: str) -> None:
-        await self._post({"event": "resolve", "target": target, "detail": detail})
+    async def resolve(self, target: str, detail: str) -> bool:
+        return await self._post({"event": "resolve", "target": target, "detail": detail})
 
     async def report(self, target: str, report: Report, *, recovered: bool = False) -> None:
         await self._post(
@@ -46,11 +46,13 @@ class WebhookAlerter(Alerter):
             }
         )
 
-    async def _post(self, payload: dict[str, object]) -> None:
+    async def _post(self, payload: dict[str, object]) -> bool:
+        """Whether the message went through."""
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                await client.post(self.url, json=payload)
+                answer = await client.post(self.url, json=payload)
         except httpx.HTTPError:
             # Endpoint unreachable, timed out, or refused. Drop the alert and
             # let supervision continue; alerting is never allowed to crash it.
-            return None
+            return False
+        return answer.is_success

@@ -13,7 +13,9 @@ It changes as soon as a permission is asked or given, which no documented hook r
 The format is not documented: a state this module does not know is sent as ``unknown``.
 
 From the conversation, only the model, the time, the token counters and a reached account
-limit are kept. Nothing here changes a setting of Claude Code.
+limit are kept. Sub-agents write to files of their own, which are not read: they can still
+answer while the session itself is idle. From the configuration, only the identifier of the
+account is read, to give it a number. Nothing here changes a setting of Claude Code.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from spero.reporters.base import (
+    Accounts,
     JsonLines,
     Observed,
     Process,
@@ -60,6 +63,7 @@ class Conversation:
         self.tokens: float | None = None
         self.limited = False
         self.limit_until: float | None = None
+        self.limit_account: tuple[float | None, str] | None = None  # when it was reached, whose
 
     def update(self) -> None:
         for d in self.lines.new(b'"assistant"', b'"compact_boundary"'):
@@ -100,6 +104,8 @@ class ClaudeCode:
         self.skip = skip
         self._conversations: dict[str, Conversation] = {}
         self._seen: dict[str, _Seen] = {}
+        self._accounts = Accounts()
+        self._owners: dict[Path, tuple[int, str]] = {}
 
     def read(self, processes: dict[int, Process], now: float) -> list[Observed]:
         found: dict[str, tuple[float, Observed]] = {}
@@ -141,6 +147,7 @@ class ClaudeCode:
         talk = self._conversation(folder, id)
         changed = number(d.get("statusUpdatedAt"))
         s = Observed(id, TOOL, "unknown", name=folder_name(d.get("cwd")))
+        s.account = self._accounts.number(self._owner(folder))
         state = _STATES.get(str(d.get("status")))
         if state is not None and changed is not None:
             s.state, s.since = state, changed / 1000
@@ -151,12 +158,30 @@ class ClaudeCode:
                 s.waiting_for = _waiting_for(d.get("waitingFor"))
             elif state == "idle" and talk is not None and talk.held_back(now):
                 s.state, s.waiting_for = "waiting", "limit"
+                # Signing in with another account does not move a limit reached before.
+                if talk.limit_account is None or talk.limit_account[0] != talk.answered_at:
+                    talk.limit_account = (talk.answered_at, s.account)
+                s.account = talk.limit_account[1]
         family = descendants([process.pid], processes, include_roots=True)
         s.metrics["rss_bytes"] = sum(p.rss for p in family)
         if talk is not None and talk.tokens is not None and talk.model is not None:
             s.metrics["context_tokens"] = talk.tokens
             s.metrics["context_limit"] = _window(talk.model, folder)
         return s
+
+    def _owner(self, folder: Path) -> str:
+        """What tells an account of Claude Code from another, or the folder without one."""
+        default = folder == Path.home() / ".claude"
+        config = (folder.parent if default else folder) / ".claude.json"
+        try:
+            changed = config.stat().st_mtime_ns
+        except OSError:
+            return f"{TOOL}:{folder}"
+        if self._owners.get(folder, (None, ""))[0] != changed:
+            account = read_json(config).get("oauthAccount")
+            id = account.get("accountUuid") if isinstance(account, dict) else None
+            self._owners[folder] = (changed, f"{TOOL}:{id or folder}")
+        return self._owners[folder][1]
 
     def _conversation(self, folder: Path, id: str) -> Conversation | None:
         talk = self._conversations.get(id)

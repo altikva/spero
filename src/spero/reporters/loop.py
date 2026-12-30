@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from ipaddress import ip_address
 from threading import Event
 from urllib.parse import urlsplit
@@ -37,6 +38,14 @@ def is_local(url: str) -> bool:
         return ip_address(host).is_loopback
     except ValueError:
         return host == "localhost"
+
+
+def _document(sessions: Sequence[Observed]) -> dict[str, object]:
+    return {
+        "version": REPORT_VERSION,
+        "sent_at": datetime.now(UTC).isoformat(),
+        "sessions": [s.entry() for s in sessions],
+    }
 
 
 class Reporter:
@@ -79,7 +88,7 @@ class Reporter:
         return sessions[:MAX_SESSIONS]
 
     def report(self) -> dict[str, object]:
-        return {"version": REPORT_VERSION, "sessions": [s.entry() for s in self.collect()]}
+        return _document(self.collect())
 
     def look(self, now: float) -> None:
         """Read the sessions, and send them if one changed or if it is time."""
@@ -99,9 +108,8 @@ class Reporter:
 
     def _send(self, sessions: list[Observed]) -> str | None:
         """What went wrong, or None."""
-        body = {"version": REPORT_VERSION, "sessions": [s.entry() for s in sessions]}
         try:
-            r = self.client.post(self.url, json=body)
+            r = self.client.post(self.url, json=_document(sessions))
             answer = r.json() if r.status_code == 200 else {}
         except (httpx.HTTPError, ValueError) as exc:
             return f"no answer from {self.url} ({type(exc).__name__}), trying again"
