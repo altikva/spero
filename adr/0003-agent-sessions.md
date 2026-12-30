@@ -47,6 +47,12 @@ machine that runs them.
 - **One alert for what hits a whole machine.** An account limit stops every session of the
   account, and a changed file format makes all of them unreadable.
 
+- **Files before hooks.** No documented hook of Claude Code or Codex says that a permission
+  was given, so a session would look blocked during a long command. The files both tools
+  write show it, or let it be deduced from the running command. The cost is that these
+  files are not documented and can change: a state that cannot be trusted is reported as
+  `unknown`, and CI tries the latest versions every day.
+
 ## Consequences
 
 - A report can lie: whoever reads the token can open or close an alert about that machine.

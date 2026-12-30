@@ -224,6 +224,32 @@ async def test_a_failing_channel_does_not_stop_the_checks(tmp_path: Path) -> Non
     assert b.store.snapshot().open_alerts == {"session/mac/a1/waiting"}
 
 
+async def test_a_silent_machine_gives_one_alert(tmp_path: Path) -> None:
+    rules = SessionsSpec.model_validate({"machine_silent_s": 300, "rules": [{"waiting_s": 60}]})
+    b = Bench(tmp_path, rules)
+    b.store.add_machine("never-reported")
+    await b.report(one("a"), one("b", "waiting"))
+    for _ in range(10):
+        b.now += 30
+        await b.watch.check()
+    assert b.alerts.sent == [("fire", "session/mac/silent", "no report for 5 min")]
+    b.alerts.sent.clear()
+    await b.report(one("a"))
+    assert b.alerts.take() == [("resolve", "session/mac/silent")]
+
+
+async def test_silence_is_not_counted_while_spero_was_not_listening(tmp_path: Path) -> None:
+    rules = SessionsSpec.model_validate({"machine_silent_s": 300})
+    b = Bench(tmp_path, rules)
+    await b.report(one("a"))
+    b.now += 8 * 3600  # this host slept
+    await b.watch.check()
+    b.now += 8 * 3600  # Spero was stopped
+    b.watch = b.restarted(rules)
+    await b.watch.check()
+    assert b.alerts.sent == []
+
+
 # -- the list ------------------------------------------------------------------------
 
 
