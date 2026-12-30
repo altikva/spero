@@ -10,6 +10,9 @@
 
 An alert opens once per failing target and closes when the target recovers. The
 alerter keeps no state of its own: the engine tracks which alerts are open.
+
+``fire`` and ``resolve`` answer False when the message did not go through, for callers
+that try again. Any other answer means there is nothing to try again.
 """
 
 from __future__ import annotations
@@ -57,11 +60,11 @@ def where_to_read(target: str) -> str:
 
 class Alerter(ABC):
     @abstractmethod
-    async def fire(self, target: str, detail: str) -> None:
+    async def fire(self, target: str, detail: str) -> bool | None:
         """A target just transitioned to unhealthy."""
 
     @abstractmethod
-    async def resolve(self, target: str, detail: str) -> None:
+    async def resolve(self, target: str, detail: str) -> bool | None:
         """A previously-unhealthy target recovered."""
 
     async def report(self, target: str, report: Report, *, recovered: bool = False) -> None:
@@ -76,8 +79,8 @@ class Alerter(ABC):
 class NullAlerter(Alerter):
     """Does nothing. The default when no channel is configured."""
 
-    async def fire(self, target: str, detail: str) -> None:
+    async def fire(self, target: str, detail: str) -> bool | None:
         return None
 
-    async def resolve(self, target: str, detail: str) -> None:
+    async def resolve(self, target: str, detail: str) -> bool | None:
         return None

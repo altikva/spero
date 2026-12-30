@@ -15,6 +15,7 @@ assert the payload + URL on fire/resolve, and that a network error is swallowed.
 from __future__ import annotations
 
 import httpx
+import pytest
 
 from spero.alerting import (
     NullAlerter,
@@ -64,6 +65,13 @@ async def test_webhook_fire_posts_expected_payload(monkeypatch) -> None:
         "target": "nginx",
         "detail": "down",
     }
+
+
+@pytest.mark.parametrize("make", [WebhookAlerter, SlackAlerter])
+@pytest.mark.parametrize(("status", "sent"), [(200, True), (404, False), (503, False)])
+async def test_says_whether_the_message_went_through(monkeypatch, make, status, sent) -> None:
+    _patch_client(monkeypatch, _capture([], status))
+    assert await make(WEBHOOK_URL).fire("nginx", "down") is sent
 
 
 async def test_webhook_resolve_posts_expected_payload(monkeypatch) -> None:

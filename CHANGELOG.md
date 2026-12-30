@@ -32,6 +32,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `spero sessions` and `GET /sessions` show the list. New tables `session_machine`,
   `agent_session` and `session_alert` in the store. Without the block nothing changes. See
   the README and ADR-0003.
+- **`spero report`**: reports the Claude Code and Codex sessions of a machine to
+  `spero serve`, on macOS and Linux: states, context, memory, account limits, never text.
+  Codex needs one hook, printed by `spero report --codex-hook`. `machine_silent_s` in the
+  `sessions` block gives one alert when a machine stops reporting. An alert about a
+  session that the channel did not take is sent again, five times at most.
 
 - **Built-in investigator**: the `claude` type. Claude chooses among read-only readings
   of the supervised Kubernetes object, its pods and their events, and writes the report,
