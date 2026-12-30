@@ -51,6 +51,12 @@ machine that runs them.
 - **Not knowing is not good news.** `unknown` neither opens nor closes the alert of a waiting
   session, and a session that left the list is `lost`, which is not `ended`.
 
+- **Files before hooks.** No documented hook of Claude Code or Codex says that a permission
+  was given, so a session would look blocked during a long command. The files both tools
+  write show it, or let it be deduced from the running command. The cost is that these
+  files are not documented and can change: a state that cannot be trusted is reported as
+  `unknown`, and CI tries the latest versions every day.
+
 ## Consequences
 
 - A report can lie: whoever reads the token can open or close an alert about that machine.

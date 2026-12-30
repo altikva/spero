@@ -133,6 +133,8 @@ class SessionsSpec(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    # A machine that reported and then stopped. Reports come every minute at least.
+    machine_silent_s: float | None = Field(default=None, ge=120, allow_inf_nan=False)
     keep_ended_h: float = Field(default=24, gt=0, allow_inf_nan=False)
     show_names: bool = False  # put the session's name in its alerts
     rules: list[SessionRule] = Field(default_factory=list)
@@ -302,6 +304,9 @@ def breaches(
     machines: Sequence[Machine],
     sessions: Sequence[Session],
     opened: Set[str] = frozenset(),
+    *,
+    now: float = 0,
+    listening_since: float = 0,
 ) -> dict[str, str]:
     """Every alert that should be open now: its name, and what to say.
 
@@ -311,6 +316,8 @@ def breaches(
     ``opened`` holds the alerts already open. A session that cannot be read closes none of
     them: nobody knows whether it still waits. One about memory or context closes 10%
     below its limit, so that a value moving around the limit does not flood the channel.
+    ``listening_since`` is when this process started to listen: silence before that says
+    nothing about a machine.
     """
     seen = {m.name: m.last_report_at for m in machines}
     alerts: dict[str, str] = {}
@@ -367,6 +374,11 @@ def breaches(
                 alerts[key] = (
                     f"{label}: context {percent:.0f}% full (limit {rule.context_percent:g}%)"
                 )
+    if spec.machine_silent_s is not None:
+        for name, last in seen.items():
+            silent = now - max(last or now, listening_since)
+            if silent >= spec.machine_silent_s:
+                alerts[f"session/{name}/silent"] = f"no report for {duration(silent)}"
     for key in (maybe_limited - moving) & opened:
         alerts[key] = "the sessions of this account cannot be read any more"
     for (machine, tool, account), count in limited.items():

@@ -18,6 +18,8 @@ import os
 import re
 import time
 from collections.abc import Coroutine, Iterator
+from pathlib import Path
+from typing import Annotated
 
 import questionary
 import typer
@@ -593,6 +595,89 @@ def sessions() -> None:
         memory = "-" if s.rss_bytes is None else f"{s.rss_bytes / 1e9:.1f} GB"
         table.add_row(s.machine, s.tool, s.name or s.id, state, age, context, memory)
     console.print(table)
+
+
+@app.command()
+def report(
+    url: str = typer.Option(settings.report_url, help="The `spero serve` to report to."),
+    claude_dir: Annotated[
+        list[Path] | None,
+        typer.Option(
+            help="Claude Code folder, repeatable (default: CLAUDE_CONFIG_DIR or ~/.claude)."
+        ),
+    ] = None,
+    codex_dir: Annotated[
+        list[Path] | None,
+        typer.Option(help="Codex folder, repeatable (default: CODEX_HOME or ~/.codex)."),
+    ] = None,
+    skip_under: Annotated[
+        list[Path] | None,
+        typer.Option(help="Leave out the sessions working under this folder, repeatable."),
+    ] = None,
+    names: bool = typer.Option(True, help="Send the name of the folder a session works in."),
+    once: bool = typer.Option(False, "--print", help="Print one report and exit, sending nothing."),
+    codex_hook: bool = typer.Option(
+        False, "--codex-hook", help="Print the hook to add to Codex's hooks.json and exit."
+    ),
+) -> None:
+    """Report the Claude Code and Codex sessions of this machine, until Ctrl-C.
+
+    Reads what the two tools write on this machine and sends states and counters, never
+    text. The token comes from SPERO_REPORT_TOKEN (see `spero token add`).
+    """
+    import json
+    import signal
+    import threading
+
+    from spero.reporters.claude_code import ClaudeCode
+    from spero.reporters.codex import Codex, hook_config, hook_state
+    from spero.reporters.loop import Reporter, is_local
+
+    if codex_hook:
+        typer.echo(json.dumps(hook_config(), indent=2))
+        return
+    if os.name != "posix":
+        typer.echo("spero: `spero report` runs on macOS and Linux only", err=True)
+        raise typer.Exit(1)
+    if not once and not settings.report_token:
+        typer.echo("spero: set SPERO_REPORT_TOKEN (see `spero token add`)", err=True)
+        raise typer.Exit(1)
+    home = Path.home()
+    claude = claude_dir or [Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")]
+    codex = codex_dir or [Path(os.environ.get("CODEX_HOME") or home / ".codex")]
+    for folder in codex:
+        state = hook_state(folder) if (folder / "sessions").is_dir() else "ready"
+        if state != "ready":
+            how = (
+                "approve it in Codex with /hooks"
+                if state == "unapproved"
+                else "add what `spero report --codex-hook` prints to hooks.json there"
+            )
+            typer.echo(
+                f"spero: Codex in {folder} cannot say when it waits for a permission: {how}",
+                err=True,
+            )
+    skip = skip_under or []
+    reporter = Reporter(
+        [ClaudeCode(claude, skip), Codex(codex, skip)],
+        url=url,
+        token=settings.report_token,
+        names=names,
+        say=lambda text: typer.echo(f"{_now()} {text}"),
+    )
+    if once:
+        try:
+            typer.echo(json.dumps(reporter.report(), indent=2))
+        except OSError as exc:
+            typer.echo(f"spero: the sessions cannot be read: {exc}", err=True)
+            raise typer.Exit(1) from None
+        return
+    if url.startswith("http:") and not is_local(url):
+        typer.echo("spero: the token travels unencrypted to this address", err=True)
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
+    reporter.run(stop)
 
 
 @token_app.command("add")
