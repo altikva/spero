@@ -37,7 +37,7 @@ supervised and touch nothing.
 
 A target can name an investigator (``investigate``): when an alert opens on it, an
 engine given ``investigations`` asks for the cause. That runs beside supervision,
-and its report goes to the alert channel. No remediation ever depends on it.
+and its summary goes to the alert channel. No remediation ever depends on it.
 """
 
 from __future__ import annotations

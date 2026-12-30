@@ -95,11 +95,15 @@ class _Kubernetes:
         self.provider = provider
         self.object = probe.object_ref()
         self.pods = probe.pod_ref()
+        self.logs = False
 
     def reads(self, allowed: list[Any] | None) -> list[Read]:
         found: list[Read] = []
+        if allowed is None:
+            allowed = ["kubernetes"]
+        self.logs = "kubernetes-logs" in allowed
         # A secret (the certificate probe) has nothing to show that could be sent.
-        if self.object and self.object[0] != "secret" and _allows(allowed, "kubernetes"):
+        if self.object and self.object[0] != "secret" and "kubernetes" in allowed:
             found.append(
                 Read(
                     "kubernetes_object",
@@ -125,7 +129,7 @@ class _Kubernetes:
                     self.read_events,
                 )
             )
-        if self.pods and _allows(allowed, "kubernetes-logs"):
+        if self.pods and self.logs:
             found.append(
                 Read(
                     "kubernetes_logs",
@@ -150,7 +154,7 @@ class _Kubernetes:
             raise ReadError("kubectl did not return JSON") from None
         if not isinstance(data, dict):
             raise ReadError("kubectl did not return an object")
-        return data
+        return data if self.logs else _without_last_words(data)
 
     async def read_object(self, _: NoArgs) -> str:
         assert self.object is not None
@@ -219,8 +223,17 @@ class _Kubernetes:
         return cut(out, keep_end=True) or "no log output"
 
 
-def _allows(allowed: list[Any] | None, name: str) -> bool:
-    return allowed is None or name in allowed
+def _without_last_words(data: Any) -> Any:
+    """Without what ended containers left as message: Kubernetes can put their log there."""
+    if isinstance(data, list):
+        return [_without_last_words(v) for v in data]
+    if not isinstance(data, dict):
+        return data
+    out = {k: _without_last_words(v) for k, v in data.items()}
+    ended = out.get("terminated")
+    if isinstance(ended, dict) and "message" in ended:
+        ended["message"] = "[not shown: logs are not allowed]"
+    return out
 
 
 def _dig(data: Any, *path: str) -> Any:

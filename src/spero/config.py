@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     # `spero diagnose` send it to the LLM (best-effort; see ai/redact.py).
     redact_events: bool = False
     # Scrub likely secrets/PII from what an investigator receives and returns. On by
-    # default: a report quotes logs, and is sent to the alert channel.
+    # default: a report quotes logs, and its summary is sent to the alert channel.
     redact_investigations: bool = True
     # The model behind `ask`, `diagnose`, `--ai-approve` and the `claude` investigator.
     ai_model: str = "claude-opus-5-5"

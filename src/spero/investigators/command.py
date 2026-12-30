@@ -12,6 +12,10 @@ The incident is written to its standard input as JSON, and its standard output
 has to be one report. It runs without a shell and gets only the environment the
 policy gives it, so Spero's own secrets (API keys, store URL, alert channels) do
 not reach it unless they are named.
+
+When the investigation ends, is stopped or runs out of time, the program is killed
+with its process group. A process that left the group (``setsid``, a daemon, a
+container started through a daemon) is out of reach and goes on.
 """
 
 from __future__ import annotations

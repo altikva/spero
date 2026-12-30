@@ -14,9 +14,35 @@ alerter keeps no state of its own: the engine tracks which alerts are open.
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 
 from spero.investigators.base import Report
+
+MAX_SUMMARY = 1000  # characters of a report's summary sent to a channel
+
+# scheme://host, //host, mailto:, www.host, and host.tld/path without a scheme.
+_ADDRESS = re.compile(
+    r"(?i)(?:[a-z][a-z0-9+.-]{0,20}:)?//\S+|\bmailto:\S+|\bwww\.\S+"
+    r"|(?<![\w.-])[\w-]+(?:\.[\w-]+)*\.[a-z]{2,24}/\S*"
+)
+
+
+def brief(report: Report) -> str:
+    """The summary of ``report``, for an alert channel: bounded, without web addresses.
+
+    A report can quote what an outsider wrote in a log. A channel makes an address
+    clickable, and people trust what Spero posts there. The rest of the report,
+    excerpts included, stays in Spero.
+    """
+    text = report.summary
+    if len(text) > MAX_SUMMARY:
+        text = f"{text[:MAX_SUMMARY]} [cut]"
+    return _ADDRESS.sub("[address removed]", text)
+
+
+def where_to_read(target: str) -> str:
+    return f"Full report: spero investigations {target}"
 
 
 class Alerter(ABC):
@@ -31,7 +57,8 @@ class Alerter(ABC):
     async def report(self, target: str, report: Report, *, recovered: bool = False) -> None:
         """An investigation ended. A channel that does not override this drops it.
 
-        ``recovered`` is true when the target is healthy again by then.
+        ``recovered`` is true when the target is healthy again by then. Send
+        :func:`brief`, not the report: its excerpts come from logs.
         """
         return None
 

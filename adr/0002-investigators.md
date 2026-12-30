@@ -57,11 +57,14 @@ AI approver.
 
 ## Consequences
 
-- `investigate.reads` and `investigate.cloud_run` are refused on an external program, since Spero could not
-  enforce them.
-
+- `investigate.reads` and `investigate.cloud_run` are refused on an external program, since
+  Spero could not enforce them.
 - An external program has the rights of the account that runs it. Spero controls its
-  environment and its duration, nothing else.
+  environment and its duration, nothing else. It kills the program's process group; a
+  process that left the group goes on, and only a container of its own would prevent it.
+- An alert channel gets the summary of a report, without web addresses. The excerpts stay
+  in Spero, since a channel is read by more people than the logs they come from.
+- Logs are read only when the target asks for them: they go to the model's provider.
 - Fields can be added to both documents without a new version, since unknown ones are
   ignored. Removing one or changing its meaning needs `version: 2`.
 - `spero agent` does not investigate for now: its policy can come from the owner, and
