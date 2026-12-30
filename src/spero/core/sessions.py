@@ -42,6 +42,8 @@ MAX_REPORTS_PER_MINUTE = 60  # per machine
 # No free text: whatever a session sends can end up in an alert.
 LABEL_PATTERN = r"^[A-Za-z0-9.-]{1,64}$"
 Label = Annotated[str, StringConstraints(pattern=LABEL_PATTERN)]
+# Tells the accounts of a machine apart without saying whose they are.
+Account = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,6}$")]
 # Above this, a JSON number is no longer exact, and no real metric comes close.
 Metric = Annotated[float, Field(ge=0, le=2**53, allow_inf_nan=False)]
 
@@ -81,6 +83,7 @@ class ReportedSession(BaseModel):
     id: Label
     tool: Label
     name: Label | None = None
+    account: Account | None = None
     state: SessionState
     waiting_for: WaitingFor | None = None
     since: AwareDatetime | None = None
@@ -151,6 +154,7 @@ class Session:
     since: float
     waiting_for: str | None = None
     name: str | None = None
+    account: str | None = None
     context_tokens: float | None = None
     context_limit: float | None = None
     rss_bytes: float | None = None
@@ -274,6 +278,7 @@ def merge(
             since=since,
             waiting_for=waiting_for,
             name=r.name,
+            account=r.account,
             context_tokens=r.metrics.context_tokens,
             context_limit=r.metrics.context_limit,
             rss_bytes=r.metrics.rss_bytes,
@@ -308,14 +313,19 @@ def breaches(
     Durations are measured at the machine's last report. While a machine sleeps its
     sessions are not waiting any longer, as far as anybody can tell.
 
-    ``opened`` holds the alerts already open. One about memory or context closes 10%
+    ``opened`` holds the alerts already open. A session that cannot be read closes none of
+    them: nobody knows whether it still waits. One about memory or context closes 10%
     below its limit, so that a value moving around the limit does not flood the channel.
     ``listening_since`` is when this process started to listen: silence before that says
     nothing about a machine.
     """
     seen = {m.name: m.last_report_at for m in machines}
     alerts: dict[str, str] = {}
-    shared: dict[tuple[str, str], int] = {}  # one alert per machine, whatever the count
+    # One alert each, whatever the count of sessions.
+    unreadable: dict[str, int] = {}
+    limited: dict[tuple[str, str, str | None], int] = {}
+    maybe_limited: set[str] = set()  # alerts about an account with an unreadable session
+    moving: set[str] = set()  # and with one that works, so the limit is over
     for s in sessions:
         rule = spec.rule_for(s)
         at = seen.get(s.machine)
@@ -327,12 +337,25 @@ def breaches(
             if s.state == LOST and rule.lost:
                 alerts[f"{base}/lost"] = f"{label}: gone without saying it ended"
             continue
+        limit_key = f"session/{s.machine}/limit/{s.tool}/{s.account or 'default'}"
+        if s.state == SessionState.unknown:
+            maybe_limited.add(limit_key)
+            for kind, known in (
+                ("waiting", None),
+                ("memory", s.rss_bytes),
+                ("context", s.context_tokens),
+            ):
+                if known is None and f"{base}/{kind}" in opened:
+                    alerts[f"{base}/{kind}"] = f"{label}: cannot be read any more"
+        elif s.state == SessionState.working:
+            moving.add(limit_key)
         elapsed = at - s.since
         if rule.waiting_s is not None and elapsed >= rule.waiting_s:
             if s.state == SessionState.unknown:
-                shared[s.machine, "unknown"] = shared.get((s.machine, "unknown"), 0) + 1
+                unreadable[s.machine] = unreadable.get(s.machine, 0) + 1
             elif s.waiting_for == WaitingFor.limit:
-                shared[s.machine, "limit"] = shared.get((s.machine, "limit"), 0) + 1
+                whom = (s.machine, s.tool, s.account)
+                limited[whom] = limited.get(whom, 0) + 1
             elif s.state == SessionState.waiting:
                 what = {"permission": "a permission", "question": "an answer"}.get(
                     s.waiting_for or "", "someone"
@@ -356,13 +379,17 @@ def breaches(
             silent = now - max(last or now, listening_since)
             if silent >= spec.machine_silent_s:
                 alerts[f"session/{name}/silent"] = f"no report for {duration(silent)}"
-    texts = {
-        "limit": "{} held back by an account limit",
-        "unknown": "the state of {} cannot be read",
-    }
-    for (machine, kind), count in shared.items():
-        text = texts[kind].format(f"{count} session{'s' if count > 1 else ''}")
-        alerts[f"session/{machine}/{kind}"] = text
+    for key in (maybe_limited - moving) & opened:
+        alerts[key] = "the sessions of this account cannot be read any more"
+    for (machine, tool, account), count in limited.items():
+        whose = f"a limit of account {account}" if account else "an account limit"
+        alerts[f"session/{machine}/limit/{tool}/{account or 'default'}"] = (
+            f"{count} {tool} session{'s' if count > 1 else ''} held back by {whose}"
+        )
+    for machine, count in unreadable.items():
+        alerts[f"session/{machine}/unknown"] = (
+            f"the state of {count} session{'s' if count > 1 else ''} cannot be read"
+        )
     return alerts
 
 

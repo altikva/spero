@@ -42,6 +42,7 @@ def as_dict(s: Session) -> dict[str, object]:
         "id": s.id,
         "tool": s.tool,
         "name": s.name,
+        "account": s.account,
         "state": s.state,
         "waiting_for": s.waiting_for,
         "since": iso(s.since),

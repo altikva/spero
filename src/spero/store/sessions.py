@@ -30,6 +30,7 @@ _FIELDS = (
     "state",
     "waiting_for",
     "name",
+    "account",
     "context_tokens",
     "context_limit",
     "rss_bytes",

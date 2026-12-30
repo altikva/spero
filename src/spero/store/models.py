@@ -115,6 +115,7 @@ class SessionRow(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     tool: Mapped[str] = mapped_column(String(64))
     name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    account: Mapped[str | None] = mapped_column(String(6), nullable=True)
     state: Mapped[str] = mapped_column(String(16))
     waiting_for: Mapped[str | None] = mapped_column(String(16), nullable=True)
     since: Mapped[datetime] = mapped_column(DateTime(timezone=True))
