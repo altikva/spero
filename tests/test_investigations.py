@@ -595,8 +595,17 @@ def test_brief_removes_addresses(address: str) -> None:
 
 
 def test_brief_keeps_plain_names_and_is_bounded() -> None:
-    plain = "orders.shop.svc is down: app/main.py, 1/2 ready since 0.7.0"
+    plain = "orders.shop.svc is down: app/conf.yaml, web.service, 1/2 ready since 0.7.0, e.g. now."
     assert brief(Report(status=ReportStatus.completed, summary=plain)) == plain
+    for name, shown in (
+        ("evil.example", "evil[.]example"),
+        ("a.evil.example.", "a.evil[.]example."),
+        ("evil.sh", "evil[.]sh"),
+        ("me@evil.example", "me@evil[.]example"),
+        ("evil.service.example", "evil.service[.]example"),
+        ("evil.xn--p1ai", "evil[.]xn--p1ai"),
+    ):
+        assert brief(Report(status=ReportStatus.completed, summary=f"see {name}")) == f"see {shown}"
     long = brief(Report(status=ReportStatus.completed, summary="x " * 2000))
     assert len(long) < MAX_SUMMARY + 10
 

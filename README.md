@@ -88,6 +88,7 @@ spero investigate nginx            # ask the target's investigator for a report 
 spero investigations               # the latest investigations and their reports
 spero forecast disk-root           # predictive: when a disk crosses a threshold
 spero serve                        # run the control-plane API on :8800
+spero report                       # report the agent sessions of this machine
 spero sessions                     # agent sessions reported by your machines
 spero --version
 ```
@@ -371,6 +372,7 @@ Logs are off unless `reads` names them: they can hold personal data, and what is
 to the model's provider. Without them, the message an ended container left is hidden too,
 since Kubernetes can put the end of the log there. On a host target the model has only the
 incident and its last events.
+Events stay, and one about a failed probe can quote what the probe's command printed.
 
 A target can also name the Cloud Run service behind it, whatever its probe is:
 
@@ -424,7 +426,7 @@ Access to the model is a setting of the machine, shared with `ask`, `diagnose` a
 | `ANTHROPIC_API_KEY` | key for Anthropic's API |
 | `SPERO_AI_PLATFORM=vertex` | go through Google Cloud, with its application default credentials and no key |
 | `SPERO_AI_PROJECT`, `SPERO_AI_REGION` | the Google Cloud project, and the region (default `global`) |
-| `SPERO_AI_MODEL` | default `claude-opus-5-5` |
+| `SPERO_AI_MODEL` | one model for every use. Default: `claude-opus-5-5` for an investigation, `claude-sonnet-4-6` elsewhere |
 
 What was read, logs included, goes to that region. `global` does not say where it is
 processed: name a region, or `eu` or `us`, if your data has to stay somewhere, and check
@@ -453,11 +455,13 @@ that the model is offered there.
 ## Agent sessions
 
 Spero can tell you that a coding agent (Claude Code, Codex, ...) has been waiting for your
-answer for five minutes, on any of your machines. A program on each machine sends the list
-of its sessions to `spero serve`, which applies your limits:
+answer for five minutes, on any of your machines. [`spero report`](#reporting-a-machine)
+runs on each machine and sends the list of its sessions to `spero serve`, which applies
+your limits:
 
 ```yaml
 sessions:
+  machine_silent_s: 300      # a machine that reported and then stopped; 120 at least
   keep_ended_h: 24           # how long a finished session stays in the list (default)
   show_names: false          # default: the name of a session is not put in its alerts
   rules:                     # the first rule that matches a session applies
@@ -470,7 +474,8 @@ sessions:
 
 A limit you leave out never alerts. Each one opens its own alert on the usual
 [channel](#alerting) and closes it when things are back to normal. Memory and context have to fall 10% below
-their limit first, so that a value moving around it does not flood the channel.
+their limit first, so that a value moving around it does not flood the channel. When the
+channel does not answer, the alert is sent again, at most five times over about 15 minutes.
 
 Every machine needs a token. `spero token add` prints it once and the store keeps only its
 hash:
@@ -480,7 +485,8 @@ spero token add laptop       # also: spero token list, spero token revoke laptop
 spero serve --policy policy.yaml
 ```
 
-The machine then sends its **complete** list, at each change and at least once a minute:
+`spero report` then sends the **complete** list of the machine, at each change and at least
+once a minute. For another tool, a program of yours can send the same document:
 
 ```bash
 curl -X POST http://127.0.0.1:8800/sessions/report \
@@ -500,7 +506,8 @@ curl -X POST http://127.0.0.1:8800/sessions/report \
 | `since` | when the state began, with its time zone; without it, when Spero first saw it |
 | `metrics` | `context_tokens`, `context_limit`, `rss_bytes`, all optional |
 
-No field takes free text, and unknown fields are ignored and not kept. A session that does
+Add `"sent_at"`, the time on the machine, next to `version`: a clock that runs ahead or
+behind is then corrected. No field takes free text, and unknown fields are ignored and not kept. A session that does
 not fit is refused alone, and the answer says which one and why.
 
 - **Nothing acts on a report.** It can open or close an alert. It never triggers a
@@ -511,7 +518,8 @@ not fit is refused alone, and the answer says which one and why.
   `SPERO_API_TOKEN`: set it when `serve` can be reached from elsewhere.
 - Without a `sessions` block, or while no token exists, `/sessions/report` answers 404.
 - Waiting time is measured at the machine's last report, so a laptop that sleeps does not
-  raise an alert for each of its sessions.
+  raise an alert for each of its sessions. With `machine_silent_s` it raises one, for the
+  machine. Time during which Spero itself was stopped or asleep does not count.
 - An account limit stops many sessions at once: it gives one alert per account and per
   machine, once `waiting_s` has passed. States that cannot be read give one per machine.
 - `unknown` closes no alert: nobody knows whether the session still waits.
@@ -521,6 +529,51 @@ not fit is refused alone, and the answer says which one and why.
   Only `serve` uses the block. It reads the policy when it starts.
 
 `spero sessions` and `GET /sessions` show the list.
+
+### Reporting a machine
+
+`spero report` does it for Claude Code and Codex, on macOS and Linux. It runs on the
+machine where the agents run, next to them, and they never wait for it:
+
+```bash
+export SPERO_REPORT_TOKEN=...          # what `spero token add` printed
+spero report --print                   # see what would be sent, and send nothing
+spero report --url http://127.0.0.1:8800
+```
+
+Keep it running with launchd, systemd or `spero watch` itself. `--skip-under <folder>`
+leaves out the sessions that work under a folder, for instance when another program
+already reports them. That program then needs a token of its own, under a second machine
+name (`spero token add laptop-ci`): a report is the complete list of a machine, so two
+programs with one token would each mark the sessions of the other as lost. Both tools
+are read in their usual place; `--claude-dir` and `--codex-dir` name others, and can be
+repeated, for instance with one folder per account. It says so when Claude Code runs
+without a record in the folders it reads.
+
+It sends states, dates and counters, and the name of the folder a session works in
+(`--no-names` leaves it out). Prompts, answers, commands and paths are never sent.
+
+- **Claude Code**: read from the records it keeps of its running sessions, and from the
+  end of the conversation for the context and a reached account limit. No setting is
+  changed. These files are not documented: a state that cannot be read, or that no longer
+  follows the session, is sent as `unknown`. The memory counts what the session started.
+- **Codex**: read from its session files. They do not say that Codex waits for a
+  permission, so it needs one hook: merge what `spero report --codex-hook` prints into
+  `~/.codex/hooks.json`, then approve it when Codex asks. The hook writes the time and a
+  hash of the command, keyed with a secret of the machine, under `~/.local/state/spero`. Without it, a session with a call under
+  way is `unknown`. To see that the permission was given, the command lines of what Codex
+  started since the request are compared with that hash, in memory. Those of other programs
+  are not read. Several sessions can share one Codex process, so no memory is sent.
+- **Codex does not say when a session is closed**, but it keeps the file of an open one
+  open. A session whose file was let go becomes `lost`, whether it was closed or killed:
+  leave `lost` out of the rule for Codex if you do not want an alert at each exit. Where
+  open files cannot be read, a session that did nothing for an hour is `lost` too, and one
+  that waits stays in the list.
+- **Accounts** are numbered in the order they are seen on the machine, and only the number
+  is sent. For Claude Code an account is the one signed in, for Codex it is the folder.
+
+CI runs both tools every day in their latest version, on a fake model, to notice when these
+files change (`trials/agent_trial.py`).
 
 ## The state store
 
@@ -586,6 +639,8 @@ turn on:
   to the alert channel.
 - **Agent sessions**: an alert about a session names its machine, its tool, its id and the
   limit it passed, and its name if `show_names` is on.
+- **Session reports**: `spero report` sends the state and the counters of your agent
+  sessions, and the names of their folders, to the address you give it.
 - **Fleet**: `spero agent` sends its status and its events to the owner you name.
 - **API pages**: `/docs` and `/redoc`, served by `spero serve` and `spero owner`, make
   the browser that opens them load files from third parties (jsDelivr, the FastAPI

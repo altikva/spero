@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     # the one `spero agent` sends when it dials home.
     api_token: str = ""
     owner_token: str = ""
+    # Where `spero report` sends the agent sessions of this machine, and its token.
+    report_url: str = "http://127.0.0.1:8800"
+    report_token: str = ""
     # When true, scrub likely secrets/PII from event text before `spero ask` /
     # `spero diagnose` send it to the LLM (best-effort; see ai/redact.py).
     redact_events: bool = False
@@ -36,7 +39,9 @@ class Settings(BaseSettings):
     # default: a report quotes logs, and its summary is sent to the alert channel.
     redact_investigations: bool = True
     # The model behind `ask`, `diagnose`, `--ai-approve` and the `claude` investigator.
-    ai_model: str = "claude-opus-5-5"
+    # Empty takes the default of each use: `ai.llm.DEFAULT_MODEL` for ask, diagnose and
+    # --ai-approve, `investigators.claude.DEFAULT_MODEL` for an investigation.
+    ai_model: str = ""
     # Where the model is reached: "anthropic" (ANTHROPIC_API_KEY) or "vertex" (Google
     # Cloud's own credentials, with the project below and the `vertex` extra).
     ai_platform: Literal["anthropic", "vertex"] = "anthropic"

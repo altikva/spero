@@ -29,11 +29,11 @@ class SlackAlerter(Alerter):
         self.url = url
         self.timeout = timeout
 
-    async def fire(self, target: str, detail: str) -> None:
-        await self._post(f":rotating_light: *{target}* is unhealthy: {detail}")
+    async def fire(self, target: str, detail: str) -> bool:
+        return await self._post(f":rotating_light: *{target}* is unhealthy: {detail}")
 
-    async def resolve(self, target: str, detail: str) -> None:
-        await self._post(f":white_check_mark: *{target}* recovered: {detail}")
+    async def resolve(self, target: str, detail: str) -> bool:
+        return await self._post(f":white_check_mark: *{target}* recovered: {detail}")
 
     async def report(self, target: str, report: Report, *, recovered: bool = False) -> None:
         text = f"{brief(report)}\n{where_to_read(target)}"
@@ -42,10 +42,12 @@ class SlackAlerter(Alerter):
         since = " (recovered since)" if recovered else ""
         await self._post(f":mag: *{target}*{since} ({report.status.value}): {text}")
 
-    async def _post(self, text: str) -> None:
+    async def _post(self, text: str) -> bool:
+        """Whether the message went through."""
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                await client.post(self.url, json={"text": text})
+                answer = await client.post(self.url, json={"text": text})
         except httpx.HTTPError:
             # Slack unreachable or slow. Drop the message; supervision continues.
-            return None
+            return False
+        return answer.is_success
