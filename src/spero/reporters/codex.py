@@ -18,8 +18,10 @@ Nothing tells when the permission is given, so the process of the command is loo
 the command lines of what Codex started since the request are compared in memory, and those
 of other programs are never read.
 
-Nothing tells either that a session was closed. One that is over, as far as can be guessed,
-leaves the list, and Spero notes it as lost. One that waits stays, however long.
+Nothing tells either that a session was closed, but Codex keeps the file of an open one
+open. A session whose file was seen open and no longer is leaves the list, and Spero notes
+it as lost. Where open files cannot be read, one that did nothing for long leaves it too,
+unless it waits.
 
 Several sessions can share one Codex server, so no memory is reported.
 """
@@ -28,6 +30,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
 import shlex
 import sys
@@ -49,6 +52,7 @@ from spero.reporters.base import (
     mark_key,
     moment,
     number,
+    open_files,
     read_json,
     runs,
 )
@@ -57,7 +61,8 @@ from spero.reporters.codex_hook import notes_folder
 TOOL = "codex"
 HOOK_MODULE = "spero.reporters.codex_hook"
 _EVENT = "PermissionRequest"
-_IDLE_S = 3600  # an idle session leaves the list after this long
+# For a session whose file was never seen open:
+_IDLE_S = 3600  # an idle one leaves the list after this long
 _SILENT_S = 24 * 3600  # and so does one said to be working that writes nothing
 _LIMIT_S = 7 * 24 * 3600  # the longest an account limit holds, when no hour was given
 _ROLLOUT = re.compile(r"rollout-.*-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl")
@@ -119,6 +124,7 @@ class Rollout:
         self.limited = False
         self.limit_until: float | None = None
         self.size = -1  # of the file at the last read
+        self.held = False  # a Codex was seen with the file open
         self.calls: dict[str, tuple[float, str | None]] = {}  # under way: when, and its mark
         self.marks: set[str | None] = set()  # of every call of the turn
         self.answered_at = 0.0  # the last time a call ended
@@ -202,11 +208,14 @@ class Codex:
         skip: Sequence[Path] = (),
         notes: Path | None = None,
         command_lines: Callable[[Sequence[int]], list[str]] = command_lines,
+        open_files: Callable[[Sequence[int]], set[str]] = open_files,
     ) -> None:
         self.folders = folders
         self.skip = skip
         self.notes = notes or notes_folder()
+        self.remark: str | None = None
         self.command_lines = command_lines
+        self.open_files = open_files
         self._rollouts: dict[Path, Rollout] = {}
         self._accounts = Accounts()
         self.key: bytes | None = None
@@ -217,6 +226,7 @@ class Codex:
         servers = [p for p in processes.values() if p.program == "codex"]
         # A file last written before every running Codex started is of a Codex that is gone.
         oldest = min((p.started for p in servers), default=float("inf"))
+        held = self.open_files([p.pid for p in servers])
         found: dict[str, Observed] = {}
         recent = set()
         for folder in self.folders:
@@ -238,6 +248,10 @@ class Codex:
                     continue
                 if not rollout.for_a_person or is_under(rollout.meta.get("cwd"), self.skip):
                     continue
+                if os.path.realpath(path) in held:
+                    rollout.held = True
+                elif rollout.held and held:
+                    continue  # closed or killed, whatever other Codex runs
                 session = self._session(match[1], rollout, servers, processes, approved, now)
                 if session is not None:
                     session.account = account
@@ -262,10 +276,10 @@ class Codex:
         if r.turn_at is None:
             if r.held_back(now):
                 s.state, s.waiting_for = "waiting", "limit"
-            elif now - r.last_at > _IDLE_S:
+            elif not r.held and now - r.last_at > _IDLE_S:
                 return None
             return s
-        silent = now - r.last_at > _SILENT_S
+        silent = not r.held and now - r.last_at > _SILENT_S
         s.state, s.since = "working", r.turn_at
         if not r.calls:
             return None if silent else s

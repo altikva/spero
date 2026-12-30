@@ -102,6 +102,7 @@ class ClaudeCode:
     def __init__(self, folders: Sequence[Path], skip: Sequence[Path] = ()) -> None:
         self.folders = folders
         self.skip = skip
+        self.remark: str | None = None
         self._conversations: dict[str, Conversation] = {}
         self._seen: dict[str, _Seen] = {}
         self._accounts = Accounts()
@@ -109,7 +110,7 @@ class ClaudeCode:
 
     def read(self, processes: dict[int, Process], now: float) -> list[Observed]:
         found: dict[str, tuple[float, Observed]] = {}
-        records = 0
+        recorded = []
         for folder in self.folders:
             for record in sorted((folder / "sessions").glob("[0-9]*.json")):
                 process = processes.get(int(record.stem)) if record.stem.isdigit() else None
@@ -117,7 +118,7 @@ class ClaudeCode:
                 started = number(d.get("startedAt"))
                 if process is None or (started and process.started > started / 1000 + 60):
                     continue  # ended without cleaning up, and its number may be in use again
-                records += 1
+                recorded.append(process.pid)
                 id = d.get("sessionId")
                 if not isinstance(id, str) or not _SESSION_ID.fullmatch(id):
                     id = f"pid-{record.stem}"
@@ -129,8 +130,22 @@ class ClaudeCode:
                 found[id] = (changed, self._session(id, d, folder, process, processes, now))
                 self._seen[id] = _Seen(record, found[id][1].name)
         sessions = [s for _, s in found.values()] + self._ended(set(found), now)
-        if not records:
-            sessions += self._unlisted(processes, now)
+        known = {p.pid for p in descendants(recorded, processes, include_roots=True)}
+        others = [
+            p
+            for p in processes.values()
+            if p.program == "claude" and p.terminal and now - p.started > 60 and p.pid not in known
+        ]
+        self.remark = None
+        if others:
+            read = ", ".join(map(str, self.folders))
+            self.remark = (
+                f"{len(others)} running Claude Code not found in {read}: "
+                "name their folders with --claude-dir"
+            )
+            if not recorded:  # the format may have moved
+                since = min(p.started for p in others)
+                sessions.append(Observed("unlisted", TOOL, "unknown", since=since))
         for id in self._conversations.keys() - found.keys():
             del self._conversations[id]
         return sessions
@@ -217,13 +232,6 @@ class ClaudeCode:
                 continue
             out.append(Observed(id, TOOL, "ended", since=seen.ended_at, name=seen.name))
         return out
-
-    def _unlisted(self, processes: dict[int, Process], now: float) -> list[Observed]:
-        """Claude Code runs in a terminal and no record says so: the format has moved."""
-        for p in processes.values():
-            if p.program == "claude" and p.terminal and now - p.started > 60:
-                return [Observed("unlisted", TOOL, "unknown", since=p.started)]
-        return []
 
 
 def _waiting_for(value: object) -> str:

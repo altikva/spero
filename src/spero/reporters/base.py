@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import time
 from collections.abc import Iterator, Sequence
@@ -72,6 +73,8 @@ class Observed:
 
 
 class Reader(Protocol):
+    remark: str | None  # what the person who runs the reporter should know, after a read
+
     def read(self, processes: dict[int, Process], now: float) -> list[Observed]: ...
 
 
@@ -130,6 +133,32 @@ def command_lines(pids: Sequence[int]) -> list[str]:
     except (OSError, subprocess.SubprocessError):
         return []
     return done.stdout.splitlines()
+
+
+def open_files(pids: Sequence[int]) -> set[str]:
+    """The files these processes hold open, as far as they can be read."""
+    if not pids:
+        return set()
+    if os.path.isdir("/proc/self/fd"):
+        found = set()
+        for pid in pids:
+            with contextlib.suppress(OSError):
+                for entry in os.scandir(f"/proc/{pid}/fd"):
+                    with contextlib.suppress(OSError):
+                        found.add(os.readlink(entry.path))
+        return found
+    lsof = shutil.which("lsof") or "/usr/sbin/lsof"  # not always in the path of a service
+    try:
+        done = subprocess.run(
+            [lsof, "-w", "-n", "-P", "-l", "-F", "n", "-p", ",".join(map(str, pids))],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return {line[1:] for line in done.stdout.splitlines() if line.startswith("n/")}
 
 
 def _seconds(etime: str) -> int:
