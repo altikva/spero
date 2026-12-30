@@ -29,8 +29,8 @@ from typing import Any, Protocol
 # On the first read of a conversation, how much of its end is looked at.
 _FIRST_READ = 16 * 1024 * 1024
 # The most places where a command is looked for in a command line, and letters hashed.
-_MAX_TRIES = 2000
-_MAX_HASHED = 4_000_000
+_MAX_TRIES = 200
+_MAX_HASHED = 1_000_000
 
 
 @dataclass(slots=True, frozen=True)
