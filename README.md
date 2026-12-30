@@ -233,8 +233,9 @@ are set). The channel is used by `run`, `watch`, `serve`, and the dial-home `age
 Email is available from Python only (`spero.alerting.EmailAlerter`, SMTP with optional
 STARTTLS and login): no setting turns it on for the commands.
 
-A channel also receives the report of an [investigation](#investigations): the webhook
-gets `"event": "report"` with the whole report, Slack a text cut at 3,500 characters.
+A channel also receives the summary of an [investigation](#investigations)'s report, cut
+at 1,000 characters and without web addresses (`"event": "report"` on the webhook). The
+excerpts, the probable cause and the next step stay in Spero.
 
 ### Waiting before acting on a target that is not ready
 
@@ -282,7 +283,7 @@ investigators:
       env: {REGION: eu}          # optional, added to those
       cwd: /srv/tools            # optional
     timeout_s: 900               # default
-investigation_limits: {concurrent: 2, per_day: 10}   # defaults, for the whole policy
+investigation_limits: {concurrent: 2, per_day: 3}   # defaults, for the whole policy
 targets:
   - name: orders
     provider: k8s:/shop
@@ -313,8 +314,12 @@ standard input and writes one report as JSON on its standard output:
 
 `status` is `completed`, `inconclusive` (the cause was not found) or `failed`. Only
 `status` and `summary` are required. A non-zero exit code, an invalid report or a timeout
-counts as a failed investigation; the program and what it started in its process group are
-then killed.
+counts as a failed investigation.
+
+When the investigation ends, runs out of time or is ended by `spero stop`, the program is
+killed with its process group. **A process that left the group is not**: one started with
+`setsid`, a daemon, or a container run through a daemon goes on. Do not start such a
+process from an investigator, or give it a time limit of its own.
 
 ### The built-in investigator
 
@@ -329,14 +334,14 @@ investigators:
       model: claude-opus-5-5     # or SPERO_AI_MODEL
       effort: medium             # low, medium, high, xhigh or max
       max_turns: 15              # calls to the model
-      max_tokens: 400000         # in and out, over the whole investigation
+      max_tokens: 100000         # in and out, over the whole investigation
 targets:
   - name: orders
     provider: k8s:/shop
     probe: {type: deployment, params: {name: orders}}
     investigate:
       by: claude
-      reads: [kubernetes]        # optional: narrows what may be read here
+      reads: [kubernetes, kubernetes-logs]   # default: [kubernetes], without the logs
 ```
 
 The model chooses among a closed list of readings and Spero runs them. It has no shell and
@@ -347,12 +352,17 @@ nothing that writes, and it cannot name another object, namespace or cluster.
 | `kubernetes` | the supervised object (environment values masked), the state of its pods, their events |
 | `kubernetes-logs` | up to 500 of the latest log lines of its pods, or of the containers before a crash |
 
-Spero reads with its own `kubectl` access, which needs `get` and `list` on the object, `pods`,
-`pods/log` and `events`. What it is refused is reported as not read.
+Spero reads with its own `kubectl` access, which needs `get` and `list` on the object, `pods`
+and `events`, and on `pods/log` for the logs. What it is refused is reported as not read.
 
-Without `reads`, both are allowed on a target whose probe points at pods. On a host target
-the model has only the incident and its last events. One reading is cut at 20,000
-characters. The report ends with the tokens used, which is what the investigation costs.
+Logs are off unless `reads` names them: they can hold personal data, and what is read goes
+to the model's provider. Without them, the message an ended container left is hidden too,
+since Kubernetes can put the end of the log there. On a host target the model has only the
+incident and its last events. One reading is cut at 20,000 characters.
+
+The report ends with the tokens used, which is what the investigation costs. `max_tokens` is
+checked after each call to the model, which then gets one last call to give its report, so
+an investigation can go past it.
 
 Access to the model is a setting of the machine, shared with `ask`, `diagnose` and
 `--ai-approve`:
@@ -367,7 +377,8 @@ Access to the model is a setting of the machine, shared with `ask`, `diagnose` a
 ### Limits and safety
 
 - **Nothing acts on a report.** It is text for a human: it never triggers a remediation
-  and is not given to `--ai-approve`. A report quotes logs, which others can write to.
+  and is not given to `--ai-approve`. A report quotes logs, which others can write to: if
+  you hand it to an agent that can act, hand it over as data, never as instructions.
 - There is one investigation per open alert. The cooldown and the daily limit are counted
   in the [state store](#the-state-store), so a restart does not reset them. An investigation
   that cannot be recorded does not run.
@@ -441,8 +452,8 @@ turn on:
 - **Alerts**: a webhook or Slack receives the target name and the failure detail.
 - **Investigations**: a target with `investigate` hands the failure, its last 20 events
   and your `context` to the program you name, or to the model with the `claude`
-  investigator, which also receives what it reads: object, pod state, events and logs.
-  The report goes to the alert channel.
+  investigator, which also receives what it reads: object, pod state, events, and logs if
+  `reads` names them. The summary of the report goes to the alert channel.
 - **Fleet**: `spero agent` sends its status and its events to the owner you name.
 - **API pages**: `/docs` and `/redoc`, served by `spero serve` and `spero owner`, make
   the browser that opens them load files from third parties (jsDelivr, the FastAPI

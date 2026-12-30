@@ -19,16 +19,16 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **Investigations**: a target can name an investigator with `investigate`. When an
-  alert opens, `spero watch` and `spero serve` hand it the failure and send its report
-  to the alert channel. The first type, `command`, runs a program of yours that reads
+  alert opens, `spero watch` and `spero serve` hand it the failure and send the summary
+  of its report to the alert channel. The first type, `command`, runs a program of yours that reads
   JSON and writes JSON. Limits: one per open alert, a cooldown per target, a number at
   a time and per day. A report never triggers a remediation. New commands
   `spero investigate` and `spero investigations`, new route `GET /investigations`, new
   `investigation` table in the store. See the README and ADR-0002.
 
 - **Built-in investigator**: the `claude` type. Claude chooses among read-only readings
-  of the supervised Kubernetes object, its pods, their events and their logs, and writes
-  the report, which says how many tokens it took. A target can narrow the readings with
+  of the supervised Kubernetes object, its pods and their events, and writes the report,
+  which says how many tokens it took. Pod logs are read only when the target names them in
   `investigate.reads`.
 - Claude can be reached through Google Cloud: `SPERO_AI_PLATFORM=vertex`,
   `SPERO_AI_PROJECT` and the `vertex` extra. This applies to every AI command.

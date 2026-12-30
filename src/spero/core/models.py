@@ -101,7 +101,7 @@ class InvestigationLimits(BaseModel):
     """Bounds shared by every target of the policy."""
 
     concurrent: int = Field(default=2, ge=1)
-    per_day: int = Field(default=10, ge=0)
+    per_day: int = Field(default=3, ge=0)
 
 
 class InvestigateSpec(BaseModel):
@@ -111,8 +111,8 @@ class InvestigateSpec(BaseModel):
     cooldown_s: float = Field(default=3600, ge=0, allow_inf_nan=False)
     # Handed to the investigator as is, to help it find the service.
     context: dict[str, JsonValue] = Field(default_factory=dict)
-    # What an investigator built into Spero may read here. Unset: whatever the
-    # target's probe points at.
+    # What an investigator built into Spero may read here. Unset: "kubernetes" only.
+    # Logs can hold personal data and go to the model's provider: they are asked for.
     reads: list[Literal["kubernetes", "kubernetes-logs"]] | None = None
 
 

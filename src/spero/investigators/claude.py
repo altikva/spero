@@ -85,7 +85,7 @@ class ClaudeInvestigator(Investigator):
         model: str | None = None,
         effort: Effort = "medium",
         max_turns: int = 15,
-        max_tokens: int = 400_000,
+        max_tokens: int = 100_000,
     ) -> None:
         if effort not in get_args(Effort):
             raise TypeError(f"effort must be one of {', '.join(get_args(Effort))}")

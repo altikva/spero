@@ -54,7 +54,7 @@ POD = {
                 "name": "app",
                 "restartCount": 7,
                 "state": {"waiting": {"reason": "CrashLoopBackOff"}},
-                "lastState": {"terminated": {"exitCode": 1}},
+                "lastState": {"terminated": {"exitCode": 1, "message": "last log line"}},
             }
         ],
     },
@@ -109,6 +109,9 @@ def _target(**investigate: object) -> TargetPolicy:
             "investigate": {"by": "claude", **investigate},
         }
     )
+
+
+WITH_LOGS = _target(reads=["kubernetes", "kubernetes-logs"])
 
 
 class Kubectl(ScriptedProvider, KubernetesProvider):
@@ -201,7 +204,7 @@ def model(monkeypatch: pytest.MonkeyPatch) -> Callable[..., Model]:
 
 async def _run(target: TargetPolicy | None = None, *, redact: bool = True, **kw: Any) -> Report:
     return await run_investigation(
-        ClaudeInvestigator(**kw), INCIDENT, target or _target(), timeout=20, redact=redact
+        ClaudeInvestigator(**kw), INCIDENT, target or WITH_LOGS, timeout=20, redact=redact
     )
 
 
@@ -209,7 +212,7 @@ async def _run(target: TargetPolicy | None = None, *, redact: bool = True, **kw:
 
 
 async def _read(name: str, target: TargetPolicy | None = None, **args: object) -> str:
-    read = next(r for r in reads_for(target or _target()) if r.name == name)
+    read = next(r for r in reads_for(target or WITH_LOGS) if r.name == name)
     return await read.run(read.args.model_validate(args))
 
 
@@ -253,8 +256,9 @@ async def test_a_long_log_keeps_its_end(monkeypatch: pytest.MonkeyPatch) -> None
 @pytest.mark.parametrize(
     ("reads", "names"),
     [
-        (None, {"object", "pods", "events", "logs"}),
+        (None, {"object", "pods", "events"}),  # logs have to be asked for
         (["kubernetes"], {"object", "pods", "events"}),
+        (["kubernetes", "kubernetes-logs"], {"object", "pods", "events", "logs"}),
         (["kubernetes-logs"], {"logs"}),
         ([], set()),
     ],
@@ -262,6 +266,14 @@ async def test_a_long_log_keeps_its_end(monkeypatch: pytest.MonkeyPatch) -> None
 def test_the_policy_says_what_may_be_read(reads: object, names: set[str]) -> None:
     found = {r.name.removeprefix("kubernetes_") for r in reads_for(_target(reads=reads))}
     assert found == names
+
+
+async def test_without_logs_the_last_words_of_a_container_are_not_shown(kubectl: object) -> None:
+    # terminationMessagePolicy: FallbackToLogsOnError puts the end of the log there.
+    assert "last log line" in await _read("kubernetes_pods", WITH_LOGS)
+    text = await _read("kubernetes_pods", _target())
+    assert "last log line" not in text
+    assert "exitCode: 1" in text
 
 
 def test_a_secret_and_a_host_offer_no_read() -> None:
