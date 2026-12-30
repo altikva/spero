@@ -10,10 +10,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import subprocess
 import time
 from collections.abc import Iterator, Sequence
@@ -24,6 +27,9 @@ from typing import Any, Protocol
 
 # On the first read of a conversation, how much of its end is looked at.
 _FIRST_READ = 16 * 1024 * 1024
+# The most places where a command is looked for in a command line, and letters hashed.
+_MAX_TRIES = 2000
+_MAX_HASHED = 4_000_000
 
 
 @dataclass(slots=True, frozen=True)
@@ -33,11 +39,7 @@ class Process:
     rss: int  # bytes
     started: float  # epoch seconds, to the second
     terminal: bool
-    args: str
-
-    @property
-    def program(self) -> str:
-        return os.path.basename(self.args.split(" ", 1)[0])
+    program: str
 
 
 @dataclass(slots=True)
@@ -50,6 +52,7 @@ class Observed:
     waiting_for: str | None = None
     since: float | None = None
     name: str | None = None
+    account: str | None = None  # see Accounts
     metrics: dict[str, float] = field(default_factory=dict)
 
     def entry(self) -> dict[str, object]:
@@ -61,6 +64,8 @@ class Observed:
             out["since"] = datetime.fromtimestamp(self.since, UTC).isoformat()
         if self.name:
             out["name"] = self.name
+        if self.account:
+            out["account"] = self.account
         if self.metrics:
             out["metrics"] = self.metrics
         return out
@@ -71,10 +76,13 @@ class Reader(Protocol):
 
 
 def processes() -> dict[int, Process]:
-    """Every process of the machine. Raises OSError if ``ps`` does not answer."""
+    """Every process of the machine, without its arguments, which can hold a password.
+
+    Raises OSError if ``ps`` does not answer.
+    """
     try:
         done = subprocess.run(
-            ["ps", "-A", "-ww", "-o", "pid=,ppid=,rss=,etime=,tty=,args="],
+            ["ps", "-A", "-ww", "-o", "pid=,ppid=,rss=,etime=,tty=,comm="],
             capture_output=True,
             text=True,
             errors="replace",
@@ -88,15 +96,40 @@ def processes() -> dict[int, Process]:
     found = {}
     for line in done.stdout.splitlines():
         try:
-            pid, parent, rss, etime, tty, args = line.split(None, 5)
+            pid, parent, rss, etime, tty, program = line.split(None, 5)
             found[int(pid)] = Process(
-                int(pid), int(parent), int(rss) * 1024, now - _seconds(etime), "?" not in tty, args
+                int(pid),
+                int(parent),
+                int(rss) * 1024,
+                now - _seconds(etime),
+                "?" not in tty,
+                os.path.basename(program.strip()),
             )
         except ValueError:
             continue
     if not found:
         raise OSError("ps returned nothing")
     return found
+
+
+def command_lines(pids: Sequence[int]) -> list[str]:
+    """The command lines of these processes. They stay in memory, and only to be compared.
+
+    Never put one in a message, a log or a file.
+    """
+    if not pids:
+        return []
+    try:
+        done = subprocess.run(
+            ["ps", "-ww", "-o", "args=", "-p", ",".join(map(str, pids))],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return done.stdout.splitlines()
 
 
 def _seconds(etime: str) -> int:
@@ -170,6 +203,38 @@ def read_json(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def state_folder() -> Path:
+    """Where the reporter keeps what it needs from one run to the next."""
+    state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
+    return Path(state) / "spero"
+
+
+class Accounts:
+    """Gives each account of this machine a number: 1 for the first one seen, then 2.
+
+    Only the number is reported. The file that keeps them in order holds hashes.
+    """
+
+    def __init__(self) -> None:
+        self.path = state_folder() / "accounts.json"
+        self._known: list[str] = []
+
+    def number(self, owner: str) -> str:
+        mark = hashlib.sha256(owner.encode()).hexdigest()
+        if mark not in self._known:
+            kept = read_json(self.path).get("accounts")
+            if isinstance(kept, list) and len(kept) >= len(self._known):
+                self._known = [str(m) for m in kept]
+        if mark not in self._known:
+            self._known.append(mark)
+            with contextlib.suppress(OSError):  # the numbers then last as long as this run
+                self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                draft = self.path.with_suffix(f".{os.getpid()}")
+                draft.write_text(json.dumps({"accounts": self._known}), encoding="utf-8")
+                draft.replace(self.path)
+        return str(self._known.index(mark) + 1)
+
+
 def number(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -206,20 +271,53 @@ def _letters(text: str) -> str:
     return "".join(c for c in re.sub(r"\\0?1[0-5]", "", text) if c.isalnum())
 
 
-def fingerprint(command: object) -> str | None:
+def mark_key() -> bytes:
+    """The secret of this machine that goes into every mark, made on first use.
+
+    A plain hash of a short command could be guessed. Raises OSError without a key.
+    """
+    path = state_folder() / "key"
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    draft = path.with_name(f"key.{os.getpid()}")
+    if not path.exists():
+        fd = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, secrets.token_bytes(32))
+        finally:
+            os.close(fd)
+        with contextlib.suppress(FileExistsError):  # another program was first
+            os.link(draft, path)
+        draft.unlink()
+    key = path.read_bytes()
+    if len(key) != 32:
+        raise OSError(f"{path} is not a key")
+    return key
+
+
+def _digest(letters: str, key: bytes) -> str:
+    return hmac.digest(key, letters.encode(), "sha256").hex()
+
+
+def fingerprint(command: object, key: bytes) -> str | None:
     """A mark that recognises a command later without keeping its text."""
     if isinstance(command, list):
         command = " ".join(str(part) for part in command)
     if not isinstance(command, str) or not (letters := _letters(command)):
         return None
-    return f"{len(letters)}:{hashlib.sha256(letters.encode()).hexdigest()}"
+    return f"{len(letters)}:{_digest(letters, key)}"
 
 
-def runs(mark: str, args: str) -> bool:
-    """Whether a process command line contains the command with that fingerprint."""
+def runs(mark: str, args: str, key: bytes) -> bool:
+    """Whether a process command line ends with the command with that fingerprint.
+
+    A shell gets the command as its last argument. A little may follow it, so a few
+    other places are tried, fewer for a long command: this runs at every look.
+    """
     length, _, digest = mark.partition(":")
     letters, size = _letters(args), int(length)
+    last = len(letters) - size
+    tries = min(_MAX_TRIES, 1 + _MAX_HASHED // max(size, 1))
     return any(
-        hashlib.sha256(letters[i : i + size].encode()).hexdigest() == digest
-        for i in range(len(letters) - size, -1, -1)  # a shell gets it as its last argument
+        hmac.compare_digest(_digest(letters[i : i + size], key), digest)
+        for i in range(last, max(-1, last - tries), -1)
     )

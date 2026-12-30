@@ -14,29 +14,39 @@ It does not write that it is waiting for a permission. A hook notes that
 (``spero.reporters.codex_hook``), and has to be approved in Codex before it runs. Until
 then a session with a call under way is ``unknown``: it could be waiting.
 
-Nothing tells when the permission is given, so the process of the command is looked for.
+Nothing tells when the permission is given, so the process of the command is looked for:
+the command lines of what Codex started since the request are compared in memory, and those
+of other programs are never read.
+
+Nothing tells either that a session was closed. One that is over, as far as can be guessed,
+leaves the list, and Spero notes it as lost. One that waits stays, however long.
+
 Several sessions can share one Codex server, so no memory is reported.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import shlex
 import sys
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 from spero.reporters.base import (
+    Accounts,
     JsonLines,
     Observed,
     Process,
+    command_lines,
     descendants,
     fingerprint,
     folder_name,
     is_under,
+    mark_key,
     moment,
     number,
     read_json,
@@ -47,9 +57,9 @@ from spero.reporters.codex_hook import notes_folder
 TOOL = "codex"
 HOOK_MODULE = "spero.reporters.codex_hook"
 _EVENT = "PermissionRequest"
-_KEEP_S = 24 * 3600  # sessions silent for longer are not listed
-# Codex does not say when a session is closed. One that did nothing for this long is.
-_IDLE_ENDED_S = 3600
+_IDLE_S = 3600  # an idle session leaves the list after this long
+_SILENT_S = 24 * 3600  # and so does one said to be working that writes nothing
+_LIMIT_S = 7 * 24 * 3600  # the longest an account limit holds, when no hour was given
 _ROLLOUT = re.compile(r"rollout-.*-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl")
 _NOT_A_PERSON = frozenset({"subagent", "guardian_review", "memory_consolidation"})
 
@@ -100,12 +110,15 @@ def _dict(value: object) -> dict[str, Any]:
 class Rollout:
     """What the reader keeps of a session file."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, key: bytes | None) -> None:
+        self.key = key
         self.lines = JsonLines(path)
         self.meta = _first_line(path)
         self.turn_at: float | None = None  # start of the turn under way
         self.last_at = 0.0
         self.limited = False
+        self.limit_until: float | None = None
+        self.size = -1  # of the file at the last read
         self.calls: dict[str, tuple[float, str | None]] = {}  # under way: when, and its mark
         self.marks: set[str | None] = set()  # of every call of the turn
         self.answered_at = 0.0  # the last time a call ended
@@ -115,7 +128,10 @@ class Rollout:
     def for_a_person(self) -> bool:
         return self.meta.get("thread_source") not in _NOT_A_PERSON
 
-    def update(self) -> None:
+    def update(self, size: int) -> None:
+        if size == self.size:
+            return
+        self.size = size
         for d in self.lines.new(b'"event_msg"', b"_call"):
             payload, at = _dict(d.get("payload")), moment(d.get("timestamp"))
             if at is None:
@@ -135,11 +151,19 @@ class Rollout:
             error = _dict(payload.get("error")).get("codex_error_info")
             self.limited = error == "usage_limit_exceeded"
         elif kind == "token_count":
+            limits = _dict(payload.get("rate_limits"))
+            windows = [_dict(limits.get(k)) for k in ("primary", "secondary")]
+            full = [w for w in windows if (number(w.get("used_percent")) or 0) >= 100]
+            self.limit_until = max((number(w.get("resets_at")) or 0 for w in full), default=0)
             info = _dict(payload.get("info"))
             used = number(_dict(info.get("last_token_usage")).get("total_tokens"))
             window = number(info.get("model_context_window"))
             if used is not None and window:
                 self.metrics = {"context_tokens": used, "context_limit": window}
+
+    def held_back(self, now: float) -> bool:
+        """An account limit still applies."""
+        return self.limited and now < (self.limit_until or self.last_at + _LIMIT_S)
 
     def _call(self, kind: str, payload: dict[str, Any], at: float) -> None:
         if kind.endswith("_output"):
@@ -148,19 +172,19 @@ class Rollout:
         elif kind.endswith("_call"):
             if self.turn_at is None:  # the turn began before the part that was read
                 self.turn_at = at
-            mark = _mark(payload)
+            mark = _mark(payload, self.key) if self.key else None
             self.calls[payload["call_id"]] = (at, mark)
             self.marks.add(mark)
 
 
-def _mark(payload: dict[str, Any]) -> str | None:
+def _mark(payload: dict[str, Any], key: bytes) -> str | None:
     command: object = payload.get("input")
     try:
         arguments = _dict(json.loads(payload["arguments"]))
         command = arguments.get("cmd", arguments.get("command"))
     except (KeyError, TypeError, ValueError, RecursionError):
         pass
-    return fingerprint(command)
+    return fingerprint(command, key)
 
 
 def _first_line(path: Path) -> dict[str, Any]:
@@ -173,38 +197,54 @@ def _first_line(path: Path) -> dict[str, Any]:
 
 class Codex:
     def __init__(
-        self, folders: Sequence[Path], skip: Sequence[Path] = (), notes: Path | None = None
+        self,
+        folders: Sequence[Path],
+        skip: Sequence[Path] = (),
+        notes: Path | None = None,
+        command_lines: Callable[[Sequence[int]], list[str]] = command_lines,
     ) -> None:
         self.folders = folders
         self.skip = skip
         self.notes = notes or notes_folder()
+        self.command_lines = command_lines
         self._rollouts: dict[Path, Rollout] = {}
+        self._accounts = Accounts()
+        self.key: bytes | None = None
+        with contextlib.suppress(OSError):  # a request is then over when a call ends
+            self.key = mark_key()
 
     def read(self, processes: dict[int, Process], now: float) -> list[Observed]:
         servers = [p for p in processes.values() if p.program == "codex"]
+        # A file last written before every running Codex started is of a Codex that is gone.
+        oldest = min((p.started for p in servers), default=float("inf"))
         found: dict[str, Observed] = {}
         recent = set()
         for folder in self.folders:
             approved = hook_state(folder) == "ready"
+            # Its file with the account also holds its keys, so it is not opened.
+            account = self._accounts.number(f"{TOOL}:{folder}")
             for path in (folder / "sessions").glob("*/*/*/rollout-*.jsonl"):
                 match = _ROLLOUT.fullmatch(path.name)
                 try:
-                    if match is None or now - path.stat().st_mtime > _KEEP_S:
+                    stat = path.stat()
+                    if match is None or stat.st_mtime + 5 < oldest:
                         continue
                     recent.add(path)
                     rollout = self._rollouts.get(path)
                     if rollout is None:
-                        rollout = self._rollouts[path] = Rollout(path)
-                    rollout.update()
+                        rollout = self._rollouts[path] = Rollout(path, self.key)
+                    rollout.update(stat.st_size)
                 except OSError:
                     continue
                 if not rollout.for_a_person or is_under(rollout.meta.get("cwd"), self.skip):
                     continue
                 session = self._session(match[1], rollout, servers, processes, approved, now)
-                found[session.id] = session
+                if session is not None:
+                    session.account = account
+                    found[session.id] = session
         for path in self._rollouts.keys() - recent:
             del self._rollouts[path]
-        self._forget_old_notes(now)
+        self._forget_old_notes({s.id for s in found.values() if s.state == "waiting"}, now)
         return list(found.values())
 
     def _session(
@@ -215,44 +255,43 @@ class Codex:
         processes: dict[int, Process],
         approved: bool,
         now: float,
-    ) -> Observed:
+    ) -> Observed | None:
+        """The session, or None if it is probably over."""
         s = Observed(id, TOOL, "idle", since=r.last_at, name=folder_name(r.meta.get("cwd")))
-        if not any(p.started <= r.last_at + 5 for p in servers):
-            s.state = "ended"  # the Codex it ran in is gone
-            return s
         s.metrics = dict(r.metrics)
         if r.turn_at is None:
-            if r.limited:
+            if r.held_back(now):
                 s.state, s.waiting_for = "waiting", "limit"
-            elif now - r.last_at > _IDLE_ENDED_S:
-                s.state, s.since = "ended", r.last_at + _IDLE_ENDED_S
+            elif now - r.last_at > _IDLE_S:
+                return None
             return s
+        silent = now - r.last_at > _SILENT_S
         s.state, s.since = "working", r.turn_at
         if not r.calls:
-            return s
+            return None if silent else s
         notes = self._requests(id)
         if not approved and not notes:
             s.state, s.since = "unknown", min(at for at, _ in r.calls.values())
-            return s
+            return None if silent else s
         under_way = {mark for _, mark in r.calls.values()}
         children = descendants([p.pid for p in servers], processes)
         for at, mark, pid in sorted(notes, key=lambda n: n[0]):
             if at < r.turn_at - 1:
                 continue
             if pid is not None and (pid not in processes or processes[pid].started > at + 2):
-                s.state, s.since = "ended", r.last_at  # its Codex is gone, others may run
-                return s
-            if mark is None or mark not in r.marks:
+                return None  # its Codex is gone, others may run
+            if mark is None or self.key is None or mark not in r.marks:
                 # Asked by a sub-agent, or for something that is not a command.
                 pending = at > r.answered_at
             else:
+                since = [p.pid for p in children if p.started >= at - 2]
                 pending = mark in under_way and not any(
-                    p.started >= at - 2 and runs(mark, p.args) for p in children
+                    runs(mark, line, self.key) for line in self.command_lines(since)
                 )
             if pending:
                 s.state, s.waiting_for, s.since = "waiting", "permission", at
-                break
-        return s
+                return s
+        return None if silent else s
 
     def _requests(self, id: str) -> list[tuple[float, str | None, int | None]]:
         try:
@@ -271,10 +310,10 @@ class Codex:
                 out.append((at, mark if valid else None, int(pid) if pid else None))
         return out
 
-    def _forget_old_notes(self, now: float) -> None:
+    def _forget_old_notes(self, waiting: set[str], now: float) -> None:
         for path in self.notes.glob("*.jsonl"):
             try:
-                if now - path.stat().st_mtime > _KEEP_S:
+                if path.stem not in waiting and now - path.stat().st_mtime > _SILENT_S:
                     path.unlink()
             except OSError:
                 continue

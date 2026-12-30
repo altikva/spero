@@ -13,6 +13,8 @@ import json
 import os
 import subprocess
 import sys
+import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -24,7 +26,18 @@ from spero.cli import app as cli
 from spero.config import settings
 from spero.core.sessions import parse_report
 from spero.reporters import codex as codex_module
-from spero.reporters.base import JsonLines, Observed, Process, fingerprint, label, processes, runs
+from spero.reporters.base import (
+    JsonLines,
+    Observed,
+    Process,
+    command_lines,
+    fingerprint,
+    label,
+    mark_key,
+    processes,
+    runs,
+    state_folder,
+)
 from spero.reporters.claude_code import ClaudeCode
 from spero.reporters.codex import Codex, hook_config, hook_state
 from spero.reporters.codex_hook import note, notes_folder
@@ -38,8 +51,13 @@ def at(when: float) -> str:
     return datetime.fromtimestamp(when, UTC).isoformat(timespec="milliseconds")[:-6] + "Z"
 
 
-def proc(pid: int, args: str, *, parent: int = 1, started: float = T0, mb: int = 100) -> Process:
-    return Process(pid, parent, mb * 10**6, started, True, args)
+@pytest.fixture(autouse=True)
+def _own_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+
+def proc(pid: int, program: str, *, parent: int = 1, started: float = T0, mb: int = 100) -> Process:
+    return Process(pid, parent, mb * 10**6, started, True, program)
 
 
 def table(*found: Process) -> dict[int, Process]:
@@ -145,6 +163,36 @@ def test_claude_account_limit(tmp_path: Path) -> None:
     assert c.one().state == "idle"
 
 
+def test_claude_answers_of_a_sub_agent_do_not_count(tmp_path: Path) -> None:
+    c = Claude(tmp_path)
+    c.answer()
+    c.set("idle")
+    late = {"type": "assistant", "timestamp": at(T0 + 900), "isSidechain": True, "message": {}}
+    append(c.talk.with_suffix("") / "subagents" / "agent-1.jsonl", late)
+    append(c.talk, late)  # where older versions wrote them
+    assert c.one(T0 + 901).state == "idle"
+
+
+def test_accounts_are_numbers_that_last(tmp_path: Path) -> None:
+    a, b = Claude(tmp_path / "a"), Claude(tmp_path / "b")
+    for c, who in ((a, "uuid-a"), (b, "uuid-b")):
+        c.set("idle")
+        account = {"accountUuid": who, "emailAddress": "someone@example.com"}
+        (c.home / ".claude.json").write_text(json.dumps({"oauthAccount": account}))
+    limit = {"isApiErrorMessage": True, "error": "rate_limit"}
+    a.answer(**limit)
+    assert (a.one().account, b.one().account) == ("1", "2")
+    b.reader = ClaudeCode([b.home])
+    assert b.one().account == "2"  # after a restart
+    (a.home / ".claude.json").write_text('{"oauthAccount": {"accountUuid": "uuid-new"}}')
+    assert a.one().account == "1"  # the limit was that of the first account
+    a.answer(T0 + 1)
+    assert a.one().account == "3"
+    (kept,) = (tmp_path / "state").rglob("accounts.json")
+    assert "uuid" not in kept.read_text()
+    assert "@" not in kept.read_text()
+
+
 def test_claude_a_record_that_stopped_following_the_session_is_not_believed(tmp_path: Path) -> None:
     c = Claude(tmp_path)
     c.set("idle")
@@ -183,7 +231,7 @@ def test_claude_running_without_any_record_is_said(tmp_path: Path) -> None:
     c = Claude(tmp_path)
     assert c.read(T0 + 30) == []  # just started
     assert [s.state for s in c.read(T0 + 90)] == ["unknown"]
-    c.procs = table(Process(10, 1, 1, T0, False, "claude mcp serve"))
+    c.procs = table(Process(10, 1, 1, T0, False, "claude"))
     assert c.read(T0 + 90) == []
 
 
@@ -202,15 +250,27 @@ class CodexHome:
     ID = "01a2c8f7-a4bb-7aa3-b4db-177681abb3f6"
     SHELL = "sleep 8 && touch 'x'"
 
-    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    def __init__(self, tmp_path: Path) -> None:
         self.home = tmp_path / "codex"
         day = self.home / "sessions" / "2026" / "12" / "30"
         self.rollout = day / f"rollout-2026-12-30T22-00-02-{self.ID}.jsonl"
         self.now = T0
-        self.procs = table(proc(20, "/opt/codex/bin/codex app-server --listen unix://"))
-        self.reader = Codex([self.home])
+        self.procs = table(proc(20, "codex"))
+        self.lines = {20: "codex app-server"}  # what `ps` says of each process
+        self.asked: set[int] = set()
+        self.reader = Codex([self.home], command_lines=self.command_lines)
         self.log("session_meta", id=self.ID, cwd="/src/shop", thread_source="user")
+
+    def command_lines(self, pids: Sequence[int]) -> list[str]:
+        self.asked |= set(pids)
+        return [self.lines[pid] for pid in pids]
+
+    def run(self, pid: int, line: str, parent: int = 20) -> None:
+        self.procs[pid] = proc(pid, "bash", parent=parent, started=self.now)
+        self.lines[pid] = line
+
+    def gone(self) -> bool:
+        return self.reader.read(self.procs, self.now) == []
 
     def log(self, kind: str, type: str | None = None, **payload: object) -> None:
         payload |= {"type": type} if type else {}
@@ -240,8 +300,8 @@ class CodexHome:
 
 
 @pytest.fixture
-def codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> CodexHome:
-    return CodexHome(tmp_path, monkeypatch)
+def codex(tmp_path: Path) -> CodexHome:
+    return CodexHome(tmp_path)
 
 
 def test_codex_a_permission_from_the_request_to_the_end(codex: CodexHome) -> None:
@@ -253,8 +313,7 @@ def test_codex_a_permission_from_the_request_to_the_end(codex: CodexHome) -> Non
     assert codex.one() == ("waiting", "permission")
     assert codex.last.since == T0 + 1
     codex.now += 60  # given: nothing is written, but the command runs
-    run = proc(21, f"/bin/bash -c {codex.SHELL}", parent=20, started=codex.now)
-    codex.procs[21] = run
+    codex.run(21, f"/bin/bash -c {codex.SHELL}")
     assert codex.one() == ("working", None)
     del codex.procs[21]
     codex.output("c1")
@@ -270,7 +329,7 @@ def test_codex_another_command_under_way_does_not_hide_the_request(codex: CodexH
     codex.call("c2", "git push")
     codex.now += 1
     codex.ask("git push")
-    codex.procs[21] = proc(21, "bash -c make serve", parent=20, started=codex.now)
+    codex.run(21, "bash -c make serve")
     assert codex.one() == ("waiting", "permission")
     codex.output("c2")
     assert codex.one() == ("working", None)
@@ -280,7 +339,7 @@ def test_codex_a_request_whose_codex_is_gone(codex: CodexHome) -> None:
     codex.event("task_started")
     codex.call("c1", codex.SHELL)
     codex.ask(codex.SHELL, pid=99)  # killed, while another Codex runs
-    assert codex.one() == ("ended", None)
+    assert codex.gone()
 
 
 def test_codex_a_request_that_is_not_a_command(codex: CodexHome) -> None:
@@ -328,16 +387,67 @@ def test_codex_interrupt_limit_and_tokens(codex: CodexHome) -> None:
     assert codex.one() == ("working", None)
 
 
-def test_codex_ended(codex: CodexHome) -> None:
+def test_codex_that_is_over_leaves_the_list(codex: CodexHome) -> None:
     codex.event("task_started")
     codex.event("task_complete")
     codex.procs = table(proc(20, "codex", started=T0 + 100))  # restarted since
-    assert codex.one() == ("ended", None)
+    assert codex.gone()
     codex.procs = table(proc(20, "codex"))
     assert codex.one() == ("idle", None)
-    (idle,) = codex.reader.read(codex.procs, T0 + 3601)
-    assert (idle.state, idle.since) == ("ended", T0 + 3600)
-    assert codex.reader.read(codex.procs, T0 + 25 * 3600) == []
+    codex.now = T0 + 3601
+    assert codex.gone()
+    codex.event("task_started")
+    assert codex.one() == ("working", None)
+    codex.now += 25 * 3600
+    assert codex.gone()
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["same run", "reporter restarted"])
+def test_codex_that_waits_stays_in_the_list(codex: CodexHome, again: bool) -> None:
+    codex.event("task_started")
+    codex.call("c1", codex.SHELL)
+    codex.ask(codex.SHELL)
+    assert codex.one() == ("waiting", "permission")
+    for _ in range(3):
+        codex.now += 2 * 24 * 3600
+        if again:
+            codex.reader = Codex([codex.home], command_lines=codex.command_lines)
+        (s,) = codex.reader.read(codex.procs, codex.now)
+        assert (s.state, s.waiting_for, s.since) == ("waiting", "permission", T0)
+
+
+def test_codex_account_limit_until_its_hour(codex: CodexHome) -> None:
+    def reach(resets_at: int | None) -> None:
+        window = {"used_percent": 100.0, "resets_at": resets_at}
+        codex.event("task_started")
+        codex.event("token_count", rate_limits={"primary": window, "secondary": None})
+        codex.event("task_complete", error={"codex_error_info": "usage_limit_exceeded"})
+
+    reach(int(T0) + 2 * 3600)
+    codex.one()
+    codex.now += 7000
+    (s,) = codex.reader.read(codex.procs, codex.now)
+    assert s.waiting_for == "limit"
+    codex.now += 300
+    assert codex.gone()
+    reach(None)
+    codex.one()
+    codex.now += 6 * 24 * 3600
+    assert not codex.gone()
+
+
+def test_codex_reads_only_the_commands_it_started_since_the_request(codex: CodexHome) -> None:
+    codex.run(21, "bash -c old")
+    codex.now += 60
+    codex.event("task_started")
+    codex.call("c1", codex.SHELL)
+    codex.one()
+    assert codex.asked == set()  # nothing to compare
+    codex.ask(codex.SHELL)
+    codex.run(22, "bash -c new")
+    codex.run(30, f"mysql --password={SECRET}", parent=1)
+    codex.one()
+    assert codex.asked == {22}
 
 
 def test_codex_sessions_of_sub_agents_are_not_listed(codex: CodexHome) -> None:
@@ -380,13 +490,48 @@ def test_the_hook_loads_nothing_heavy() -> None:
 
 
 def test_fingerprint_recognises_a_command_in_a_process() -> None:
-    mark = fingerprint("cat <<'E'\nhello $USER\nE")
+    key = mark_key()
+    assert key == mark_key()
+    mark = fingerprint("cat <<'E'\nhello $USER\nE", key)
     assert mark is not None
     assert "hello" not in mark
-    assert runs(mark, "/bin/bash -lc cat <<'E' hello $USER E")
-    assert runs(mark, "/bin/bash -lc cat <<'E'\\012hello $USER\\012E")
-    assert not runs(mark, "/bin/bash -lc cat <<'E' hello E")
-    assert fingerprint("  ") is fingerprint(None) is None
+    assert runs(mark, "/bin/bash -lc cat <<'E' hello $USER E", key)
+    assert runs(mark, "/bin/bash -lc cat <<'E'\\012hello $USER\\012E", key)
+    assert not runs(mark, "/bin/bash -lc cat <<'E' hello E", key)
+    assert fingerprint("  ", key) is fingerprint(None, key) is None
+    assert mark != fingerprint("cat <<'E'\nhello $USER\nE", b"another machine")
+    assert (state_folder() / "key").stat().st_mode & 0o777 == 0o600
+
+
+def test_looking_for_a_long_command_is_bounded() -> None:
+    key = mark_key()
+    long = "a" * 60_000
+    mark = fingerprint(long, key)
+    assert mark is not None
+    assert runs(mark, f"bash -c {long}", key)
+    began = time.perf_counter()
+    assert not runs(mark, "b" * 120_000, key)
+    assert time.perf_counter() - began < 0.5
+
+
+def test_the_hook_does_not_wait_for_a_slow_ps(tmp_path: Path) -> None:
+    slow = tmp_path / "bin" / "ps"
+    slow.parent.mkdir()
+    slow.write_text("#!/bin/sh\nexec sleep 20\n")
+    slow.chmod(0o755)
+    asked = {"session_id": CodexHome.ID, "tool_input": {"command": "ls"}}
+    began = time.monotonic()
+    done = subprocess.run(
+        [sys.executable, "-I", "-m", codex_module.HOOK_MODULE],
+        input=json.dumps(asked),
+        env={**os.environ, "PATH": f"{slow.parent}:{os.environ['PATH']}"},
+        text=True,
+        timeout=20,
+    )
+    assert time.monotonic() - began < 4.5
+    assert done.returncode == 0
+    (written,) = notes_folder().iterdir()
+    assert json.loads(written.read_text())["pid"] is None
 
 
 def test_json_lines_reads_only_what_is_new(tmp_path: Path) -> None:
@@ -402,6 +547,20 @@ def test_json_lines_reads_only_what_is_new(tmp_path: Path) -> None:
     assert list(lines.new(b'"a"')) == [{"a": 2}]
     path.write_text('{"a": 3}\n')  # written over
     assert list(lines.new(b'"a"')) == [{"a": 3}]
+
+
+def test_processes_keeps_no_argument(monkeypatch: pytest.MonkeyPatch) -> None:
+    with subprocess.Popen(["sleep", "30.123"]) as p:
+        try:
+            assert "30.123" not in repr(processes()[p.pid])
+            assert command_lines([p.pid]) == ["sleep 30.123"]
+        finally:
+            p.kill()
+    assert command_lines([]) == []
+    monkeypatch.setenv("PATH", "")
+    assert command_lines([os.getpid()]) == []
+    with pytest.raises(OSError, match="ps"):
+        processes()
 
 
 def test_processes_sees_this_one() -> None:
@@ -493,7 +652,7 @@ def test_what_is_sent_fits_the_format(tmp_path: Path) -> None:
     server = Server(c.read())
     server.reporter.look(1)
     accepted, refused, _ = parse_report(server.got[0])
-    assert (len(accepted), refused) == (1, [])
+    assert (len(accepted), refused, accepted[0].account) == (1, [], "1")
     assert SECRET not in json.dumps(server.got)
     server.reporter.names = False
     assert "my-shop" not in json.dumps(server.reporter.report())
@@ -508,6 +667,8 @@ def test_is_local() -> None:
 
 def test_report_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     c = Claude(tmp_path)
+    # Not the real ones: agents may be running where the tests do.
+    monkeypatch.setitem(Reporter.__init__.__kwdefaults__, "list_processes", lambda: {})
     run = CliRunner().invoke
     nowhere = ["--claude-dir", str(c.home), "--codex-dir", str(tmp_path / "none")]
     printed = run(cli, ["report", "--print", *nowhere])

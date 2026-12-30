@@ -4,7 +4,6 @@
 # __copyright__ = "Copyright 2026 ALTIKVA."
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
-# Description: What the readers of agent sessions share: processes, JSON lines, entries.
 # Description: Trial of `spero report` and `spero serve` with the real Claude Code and
 #              Codex, on a fake model. Run daily by CI, never by the test suite.
 
@@ -35,11 +34,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-COMMAND = "sleep 8 && touch done"
+SECRET = "hunter2-not-for-sale"
+COMMAND = f"TOKEN={SECRET} sleep 8 && touch done"
+DELEGATE = "delegate"  # a prompt that starts a sub-agent in the background
+SUB_AGENT = "count slowly"  # what the sub-agent is told
+SLOW = "sleep 130"  # longer than the time after which an old state is doubted
 OUT_OF_QUOTA = "outofquota"
 KEY = "not-a-real-key-000000"
 failed: list[str] = []
-alerts: list[dict[str, str]] = []
+alerts: list[dict[str, str]] = []  # since the last one that was expected
+sent: list[dict[str, str]] = []  # all of them
 
 
 def check(ok: bool, what: str) -> bool:
@@ -52,7 +56,8 @@ def check(ok: bool, what: str) -> bool:
 class Fake(BaseHTTPRequestHandler):
     """The model of both programs, and the alert channel.
 
-    It asks to run a command, then says it is done. A prompt with OUT_OF_QUOTA gets
+    It asks to run a command, then says it is done. A prompt with DELEGATE starts a
+    sub-agent, which answers while the session itself is idle. A prompt with OUT_OF_QUOTA gets
     the answer of an account that reached its limit.
     """
 
@@ -69,6 +74,7 @@ class Fake(BaseHTTPRequestHandler):
         body = json.loads(raw or b"{}")
         if self.path == "/alerts":
             alerts.append(body)
+            sent.append(body)
             self._reply(200, {})
         elif "count_tokens" in self.path:
             self._reply(200, {"input_tokens": 10})
@@ -94,16 +100,29 @@ class Fake(BaseHTTPRequestHandler):
             self.wfile.write(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode())
 
     def _messages(self, body: dict[str, Any]) -> None:
-        last = json.dumps(body["messages"][-1])
-        if OUT_OF_QUOTA in last:
+        prompts: set[str] = set()  # what was said since the model last answered
+        for message in reversed(body["messages"]):
+            if message["role"] == "assistant":
+                break
+            said = message["content"]
+            blocks = said if isinstance(said, list) else [{"text": said}]
+            prompts |= {str(b.get("text")).strip() for b in blocks}
+        if OUT_OF_QUOTA in prompts:
             error = {"type": "rate_limit_error", "message": "limit"}
             self._reply(429, {"type": "error", "error": error}, x_should_retry="false")
             return
-        bash = any(t.get("name") == "Bash" for t in body.get("tools", []))
-        use = bash and "tool_result" not in last
+        name = "Bash"
+        asked: dict[str, Any] = {"command": COMMAND, "description": "trial"}
+        if SUB_AGENT in prompts:
+            asked |= {"command": SLOW, "timeout": 200_000}
+        elif DELEGATE in prompts:
+            name = "Agent"
+            asked = {"description": "trial", "prompt": SUB_AGENT, "run_in_background": True}
+            asked["subagent_type"] = "general-purpose"
+        use = bool(prompts & {"hello", SUB_AGENT, DELEGATE}) and bool(body.get("tools"))
         usage = {"input_tokens": 12, "cache_read_input_tokens": 170_000, "output_tokens": 5}
         message = {
-            "id": "msg_1",
+            "id": f"msg_{time.time_ns()}",
             "type": "message",
             "role": "assistant",
             "model": body["model"],
@@ -113,8 +132,8 @@ class Fake(BaseHTTPRequestHandler):
             "usage": usage,
         }
         if use:
-            block = {"type": "tool_use", "id": f"toolu_{time.time_ns()}", "name": "Bash"}
-            text = json.dumps({"command": COMMAND, "description": "trial"})
+            block = {"type": "tool_use", "id": f"toolu_{time.time_ns()}", "name": name}
+            text = json.dumps(asked)
             start = {**block, "input": {}}
             delta = {"type": "input_json_delta", "partial_json": text}
         else:
@@ -291,6 +310,7 @@ class Trial:
         env = self.env | {"ANTHROPIC_BASE_URL": self.model, "ANTHROPIC_API_KEY": KEY}
         env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
         argv = [shutil.which("claude") or "claude", "--permission-mode", "default"]
+        argv += ["--allowedTools", f"Bash({SLOW})"]
         t = Terminal("claude", self.work, env, *argv)
         tool = "claude-code"
         try:
@@ -305,6 +325,8 @@ class Trial:
             self.reaches(tool, "working")
             self.alerted("resolve", "/waiting")
             self.reaches(tool, "idle", timeout=30)
+            t.keys(DELEGATE, "Enter")
+            self.sub_agent(tool)
             t.keys(OUT_OF_QUOTA, "Enter")
             self.reaches(tool, "waiting", "limit")
             t.keys("/exit", "Enter")
@@ -312,6 +334,23 @@ class Trial:
         finally:
             (self.out / "claude.screen").write_text(t.screen())
             t.tmux("kill-session", "-t", "claude")
+
+    def sub_agent(self, tool: str) -> None:
+        """The state stays known while a sub-agent answers in the background."""
+        seen, answers = set(), 0
+        end = time.time() + 200
+        while time.time() < end and answers < 2:
+            seen.add(self.session(tool).get("state"))
+            files = self.home.glob(".claude/projects/*/*/subagents/*.jsonl")
+            answers = sum(f.read_text().count('"type":"assistant"') for f in files)
+            time.sleep(0.5)
+        for _ in range(10):
+            seen.add(self.session(tool).get("state"))
+            time.sleep(0.5)
+        print(f"SEEN  {tool}: {sorted(map(str, seen))} with a sub-agent")
+        check(answers >= 2, f"{tool}: a sub-agent answered")
+        check("unknown" not in seen, f"{tool}: its answers do not make the state unknown")
+        self.reaches(tool, "idle")
 
     def codex(self) -> None:
         folder = self.home / ".codex"
@@ -338,7 +377,7 @@ class Trial:
             t.keys("hello", "Enter")
             self.reaches(tool, "unknown")
             t.tmux("kill-session", "-t", "codex")
-            self.reaches(tool, "ended")
+            self.reaches(tool, "lost")
             time.sleep(1)
             t = Terminal("codex", self.work, env, *argv)
             t.shows("Hooks need review")
@@ -378,8 +417,11 @@ def main() -> int:
             getattr(trial, part)()
     finally:
         trial.end()
-    text = (out / "spero.db").read_bytes()
-    check(COMMAND.encode() not in text, "no command in the store")
+    # Everything Spero wrote: its store, its logs, the notes of the hook.
+    ours = [*out.glob("spero.db*"), *out.glob("*.log"), *out.glob("home/.local/state/spero/**/*")]
+    text = b"".join(p.read_bytes() for p in ours if p.is_file())
+    check(len(text) > 0 and SECRET.encode() not in text, "the secret is in no file of Spero")
+    check(SECRET not in json.dumps(sent), "nor in an alert")
     print(f"{len(failed)} failed")
     return 1 if failed else 0
 
