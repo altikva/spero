@@ -406,7 +406,9 @@ holds nothing else:
   Without `log_view`, Spero reads the project's logs and filters them itself, which takes
   `roles/logging.viewer`: every service's logs are then open to that identity.
   Public IP addresses and query strings are also taken out of text and JSON entries, by
-  their shape: like the masking of secrets, this is best-effort.
+  their shape: like the masking of secrets, this is best-effort. The path of a request is
+  kept, so a token that is part of it, as in `/reset/<token>`, reaches the model: leave
+  `logs` out for a service with such links.
 - `run.revisions.list` returns the values of environment variables. Spero drops them, but
   the identity can read them: keep secrets in Secret Manager, or leave `revisions` out.
 - For production, use a separate identity with no permission on logs, and `metrics` alone

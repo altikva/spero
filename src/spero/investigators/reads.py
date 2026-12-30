@@ -85,6 +85,14 @@ class Read:
         )
 
 
+def ends(text: str, limit: int) -> str:
+    """``text`` cut in its middle: the error of a stack trace is at its end."""
+    if len(text) <= limit:
+        return text
+    head = limit // 3
+    return f"{text[:head]} [cut] {text[head - limit :]}"
+
+
 def _bound(
     text: str, limit: int, *, keep_end: bool, redact: bool, max_line: int | None = None
 ) -> str:
@@ -101,10 +109,7 @@ def _bound(
     if redact:
         text = scrub(text)
     if max_line is not None:
-        text = "\n".join(
-            line if len(line) <= max_line else f"{line[:max_line]} [cut]"
-            for line in text.split("\n")
-        )
+        text = "\n".join(ends(line, max_line) for line in text.split("\n"))
     if len(text) > limit:
         missing += len(text) - limit
         text = text[-limit:] if keep_end else text[:limit]

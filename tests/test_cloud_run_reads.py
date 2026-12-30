@@ -167,7 +167,7 @@ async def test_logs_go_through_the_named_view_and_stay_filtered(google: Google) 
 async def test_logs_are_short_lines_in_order_without_the_caller(google: Google) -> None:
     lines = (await _read("logs")).splitlines()
     assert len(lines) == 3
-    assert lines[0].endswith("[cut]")
+    assert " [cut] " in lines[0]
     assert "GET /pay 503" in lines[1]
     assert "KeyError: DB_URL" in lines[2]
     assert "orders-2" in lines[2]
@@ -215,13 +215,53 @@ async def test_an_entry_is_masked_before_it_is_cut(google: Google) -> None:
     assert "eyJ" not in text
     assert "hunter2" not in text
     assert "KeyError" in text
-    assert max(len(line) for line in text.splitlines()) <= 1000 + len(" [cut]")
+    assert max(len(line) for line in text.splitlines()) <= 1000 + len(" [cut] ")
 
 
 async def test_nothing_found_does_not_read_as_no_error(google: Google) -> None:
     google.answer = lambda request: httpx.Response(200, json={})
     assert "min_severity DEFAULT" in await _read("logs")
-    assert await _read("logs", min_severity="DEFAULT") == "no entry matches"
+    assert await _read("logs", min_severity="DEFAULT") == "no entry found, at any severity"
+
+
+@pytest.mark.parametrize(("pages", "says_unfinished"), [(3, False), (50, True)])
+async def test_an_unfinished_search_goes_on_then_says_so(
+    google: Google, pages: int, says_unfinished: bool
+) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        page = int(json.loads(request.content).get("pageToken", "1"))
+        if page < pages:
+            return httpx.Response(200, json={"nextPageToken": str(page + 1)})
+        return httpx.Response(200, json={"entries": [{"textPayload": "KeyError"}]})
+
+    google.answer = answer
+    text = await _read("logs", min_severity="ERROR")
+    assert ("did not finish" in text) is says_unfinished
+    assert ("KeyError" in text) is not says_unfinished
+    assert ("no entry found at ERROR or above" in text) is says_unfinished
+    assert len(google.requests) == min(pages, 5)
+    sent = [json.loads(r.content) for r in google.requests]
+    assert len({(s["filter"], s["pageSize"]) for s in sent}) == 1
+
+
+async def test_both_ends_of_a_long_entry_are_kept(google: Google) -> None:
+    middle = '  File "/app/main.py", line 3, in pay\n'
+    for count in (60, 5000):
+        _say(google, f"Traceback\n{middle * count}KeyError: 'DB_URL'")
+        line = (await _read("logs")).splitlines()[0]
+        assert "Traceback" in line
+        assert line.endswith("KeyError: 'DB_URL'")
+        assert len(line) < 1100
+
+
+async def test_the_end_of_a_long_entry_is_masked_with_what_precedes_it(google: Google) -> None:
+    key = (
+        "x " * 4000 + "-----BEGIN PRIVATE KEY-----\n" + "QUJD\n" * 600 + "-----END PRIVATE KEY-----"
+    )
+    _say(google, key, {"msg": "x " * 5000, "password": "HIDE " * 3000})
+    text = await _read("logs")
+    assert "QUJD" not in text
+    assert "HIDE" not in text
 
 
 async def test_the_latest_revisions_are_found_on_any_page(google: Google) -> None:

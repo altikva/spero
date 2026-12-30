@@ -37,7 +37,6 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Codex needs one hook, printed by `spero report --codex-hook`. `machine_silent_s` in the
   `sessions` block gives one alert when a machine stops reporting. An alert about a
   session that the channel did not take is sent again, five times at most.
-
 - **Built-in investigator**: the `claude` type. Claude chooses among read-only readings
   of the supervised Kubernetes object, its pods and their events, and writes the report,
   which says how many tokens it took. Pod logs are read only when the target names them in

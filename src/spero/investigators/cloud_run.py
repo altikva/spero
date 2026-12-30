@@ -31,7 +31,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from spero.core.models import CloudRunScope
-from spero.investigators.reads import NoArgs, Read, ReadError
+from spero.investigators.reads import NoArgs, Read, ReadError, ends, scrub
 
 # The one scope that every kind of application default credentials accepts.
 _SCOPE = "https://www.googleapis.com/auth/cloud-platform"
@@ -40,7 +40,8 @@ _MONITORING = "https://monitoring.googleapis.com/v3"
 _RUN = "https://run.googleapis.com/v2"
 _TIMEOUT_S = 30.0
 _MAX_LINE = 1000
-_MAX_ENTRY = 8000  # of one entry, before it is masked and cut to a line
+_MAX_ENTRY = 8000  # of one entry, before it is cut to a line
+_MAX_SEARCHES = 5  # calls for one reading of the logs
 _MAX_PAGES = 10  # of 100 revisions
 _MAX_POINTS = 60  # per series
 
@@ -147,26 +148,46 @@ class _CloudRun:
             parts.append(f"severity>={args.min_severity}")
         if args.contains:
             parts.append(f'"{args.contains}"')
-        data = await self._session.call(
-            "POST",
-            f"{_LOGGING}/entries:list",
-            json={
-                "resourceNames": [self.scope.log_view or f"projects/{self.scope.project}"],
-                "filter": " AND ".join(parts),
-                "orderBy": "timestamp desc",
-                "pageSize": args.entries,
-            },
-        )
-        entries = data.get("entries") or []
+        entries, complete = await self._search(" AND ".join(parts), args.entries)
+        # In a thread: an entry can be large, and masking it takes a while.
+        lines = await asyncio.to_thread(lambda: [_entry(e) for e in reversed(entries)])
+        if not complete:
+            lines.insert(
+                0,
+                "The search did not finish: older entries that match may exist. "
+                "Read again with a shorter window.",
+            )
         if entries:
-            return "\n".join(_entry(e) for e in reversed(entries))
+            return "\n".join(lines)
         if args.min_severity == "DEFAULT":
-            return "no entry matches"
-        return (
-            f"no entry at {args.min_severity} or above. This does not mean that nothing went "
-            "wrong: entries without a severity, such as a printed stack trace, are not counted "
-            "here. Read again with min_severity DEFAULT."
+            return "\n".join([*lines, "no entry found, at any severity"])
+        lines.append(
+            f"no entry found at {args.min_severity} or above. This does not mean that nothing "
+            "went wrong: entries without a severity, such as a printed stack trace, are not "
+            "counted here. Read again with min_severity DEFAULT."
         )
+        return "\n".join(lines)
+
+    async def _search(self, query: str, wanted: int) -> tuple[list[dict[str, Any]], bool]:
+        """The latest entries, and whether the search went to its end or found enough.
+
+        Cloud Logging can answer with few entries, or none, before it has looked
+        everywhere: it then gives a token to go on with.
+        """
+        found: list[dict[str, Any]] = []
+        body: dict[str, Any] = {
+            "resourceNames": [self.scope.log_view or f"projects/{self.scope.project}"],
+            "filter": query,
+            "orderBy": "timestamp desc",
+            "pageSize": wanted,
+        }
+        for _ in range(_MAX_SEARCHES):
+            page = await self._session.call("POST", f"{_LOGGING}/entries:list", json=body)
+            found += page.get("entries") or []
+            if len(found) >= wanted or not page.get("nextPageToken"):
+                return found[:wanted], True
+            body = {**body, "pageToken": str(page["nextPageToken"])}
+        return found, False
 
     async def read_metrics(self, args: MetricArgs) -> str:
         name, aligner, reducer, label = _METRICS[args.metric]
@@ -378,9 +399,10 @@ def _entry(entry: dict[str, Any]) -> str:
         said = json.dumps(_without_queries(entry["jsonPayload"]), ensure_ascii=False)
     elif isinstance(audit := entry.get("protoPayload"), dict):
         said = f"{audit.get('methodName')} {_get(audit, 'status', 'message') or ''}"
-    if len(said) > _MAX_ENTRY:  # up to a space: a token cut in two is not recognized
-        said = said[:_MAX_ENTRY].rpartition(" ")[0] + " [cut]"
-    parts.append(_without_callers(said))
+    said = _without_callers(said)
+    if len(said) > _MAX_ENTRY:  # masked whole: what is left of a cut secret is not recognized
+        said = ends(scrub(said), _MAX_ENTRY)
+    parts.append(said)
     return " ".join(" ".join(parts).splitlines())
 
 
