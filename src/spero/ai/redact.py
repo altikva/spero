@@ -24,7 +24,7 @@ _PLACEHOLDER = "[REDACTED]"
 
 # The end of a key's name: what comes before it (``DB_``, ``--db-``) is part of the key.
 _KEY = (
-    r"(?:password|passwd|passphrase|pwd|secret|token|credentials?|api[_-]?key|access[_-]?key|"
+    r"(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|"
     r"private[_-]?key|secret[_-]?key(?:[_-]?base)?)_?\d*"
 )
 # A value, quoted (its closing quote may have been cut off) or up to the next space. The
