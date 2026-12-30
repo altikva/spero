@@ -95,6 +95,7 @@ def test_redact_stays_fast_on_a_hostile_line(unit: str) -> None:
 def test_redact_leaves_ordinary_text_alone() -> None:
     for text in (
         "nginx.service inactive (exit code 3) after 2 failures",
+        "no Google Cloud credentials: no answer after 30 s",
         "GET http://orders:8080/pay 503 in 12ms, tokens: 5, monkey=1",
         '{"level": "error", "msg": "disk full", "attempt": 3}',
     ):
