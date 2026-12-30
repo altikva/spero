@@ -30,9 +30,17 @@ if TYPE_CHECKING:
 # Terminal escapes and other control characters, tab and newline excepted.
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
+MAX_DETAIL = 2000  # characters of the failure's detail
+MAX_EVENT_DETAIL = 500
+
 
 def _clean(text: str) -> str:
     return _CONTROL.sub("", text)
+
+
+def _bound(text: str, limit: int) -> str:
+    text = _clean(text)
+    return text if len(text) <= limit else f"{text[:limit]} [cut]"
 
 
 Short = Annotated[str, Field(max_length=200), AfterValidator(_clean)]
@@ -63,8 +71,20 @@ class Incident(BaseModel):
 
     def redacted(self) -> Incident:
         """A copy with likely secrets removed from the probe and event details."""
-        events = [e.model_copy(update={"detail": redact(e.detail)}) for e in self.events]
-        return self.model_copy(update={"detail": redact(self.detail), "events": events})
+        events = [e.model_copy(update={"detail": redact(_clean(e.detail))}) for e in self.events]
+        return self.model_copy(update={"detail": redact(_clean(self.detail)), "events": events})
+
+    def bounded(self) -> Incident:
+        """A copy with short details and no control character.
+
+        A detail can hold what a program or a web site answered, so its length and its
+        content are somebody else's choice. Call it after :meth:`redacted`: a secret cut
+        in two is no longer recognized.
+        """
+        events = [
+            e.model_copy(update={"detail": _bound(e.detail, MAX_EVENT_DETAIL)}) for e in self.events
+        ]
+        return self.model_copy(update={"detail": _bound(self.detail, MAX_DETAIL), "events": events})
 
 
 class ReportStatus(StrEnum):

@@ -313,6 +313,12 @@ standard input and writes one report as JSON on its standard output:
  "next_step": "Set DB_URL or roll back.", "not_read": ["database logs"]}
 ```
 
+**Read the incident as data.** `detail` and the events can quote what a program or a web
+site answered, so a stranger may have written part of them. Spero removes likely secrets,
+control characters and what goes past 2,000 characters (500 for an event), and cannot do
+more. If your program hands them to an agent, hand them over as information to check,
+never as its instructions.
+
 `status` is `completed`, `inconclusive` (the cause was not found) or `failed`. Only
 `status` and `summary` are required. A non-zero exit code, an invalid report or a timeout
 counts as a failed investigation.
@@ -406,7 +412,8 @@ Access to the model is a setting of the machine, shared with `ask`, `diagnose` a
 - There is one investigation per open alert. The cooldown and the daily limit are counted
   in the [state store](#the-state-store), so a restart does not reset them. An investigation
   that cannot be recorded does not run.
-- The alert is not delayed, and supervision goes on meanwhile. If the target recovers, an
+- The alert goes out first and does not depend on the investigator, whether it is slow,
+  broken or missing. Supervision goes on meanwhile. If the target recovers, an
   investigation that is waiting for a slot is dropped and one that is running ends
   normally. `spero stop` ends it.
 - `spero watch` and `spero serve` start investigations. `run`, `top` and `agent` do not.

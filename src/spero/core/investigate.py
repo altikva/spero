@@ -105,6 +105,7 @@ async def run_investigation(
     """One investigation, start to end. A failure comes back as a failed report."""
     if redact:
         incident = incident.redacted()
+    incident = incident.bounded()
     try:
         investigator.attach(target, redact=redact)
         report = await asyncio.wait_for(investigator.investigate(incident), timeout)
