@@ -369,6 +369,9 @@ class Trial:
         argv = [shutil.which("codex") or "codex", "--no-daemon"]
         env = self.env | {"FAKE_KEY": "x"}
         tool = "codex"
+        # Another Codex, that must not hide the end of the first one.
+        other = Terminal("other", self.work, env, *argv)
+        time.sleep(2)
         t = Terminal("codex", self.work, env, *argv)
         try:
             check(t.shows("Hooks need review"), f"{tool}: asks to approve the hook")
@@ -398,6 +401,7 @@ class Trial:
         finally:
             (self.out / "codex.screen").write_text(t.screen())
             t.tmux("kill-session", "-t", "codex")
+            other.tmux("kill-session", "-t", "other")
 
 
 def main() -> int:

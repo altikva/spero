@@ -428,8 +428,10 @@ Keep it running with launchd, systemd or `spero watch` itself. `--skip-under <fo
 leaves out the sessions that work under a folder, for instance when another program
 already reports them. That program then needs a token of its own, under a second machine
 name (`spero token add laptop-ci`): a report is the complete list of a machine, so two
-programs with one token would each mark the sessions of the other as lost. Both tools are read in their usual place; `--claude-dir` and
-`--codex-dir` name others.
+programs with one token would each mark the sessions of the other as lost. Both tools
+are read in their usual place; `--claude-dir` and `--codex-dir` name others, and can be
+repeated, for instance with one folder per account. It says so when Claude Code runs
+without a record in the folders it reads.
 
 It sends states, dates and counters, and the name of the folder a session works in
 (`--no-names` leaves it out). Prompts, answers, commands and paths are never sent.
@@ -445,9 +447,11 @@ It sends states, dates and counters, and the name of the folder a session works 
   way is `unknown`. To see that the permission was given, the command lines of what Codex
   started since the request are compared with that hash, in memory. Those of other programs
   are not read. Several sessions can share one Codex process, so no memory is sent.
-- **Codex does not say when a session is closed.** One that waits stays in the list for as
-  long as it waits. One that did nothing for an hour leaves it and becomes `lost`, since
-  its end is a guess: leave `lost` out of the rule for Codex if you do not want that alert.
+- **Codex does not say when a session is closed**, but it keeps the file of an open one
+  open. A session whose file was let go becomes `lost`, whether it was closed or killed:
+  leave `lost` out of the rule for Codex if you do not want an alert at each exit. Where
+  open files cannot be read, a session that did nothing for an hour is `lost` too, and one
+  that waits stays in the list.
 - **Accounts** are numbered in the order they are seen on the machine, and only the number
   is sent. For Claude Code an account is the one signed in, for Codex it is the folder.
 

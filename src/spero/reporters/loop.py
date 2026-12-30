@@ -75,6 +75,7 @@ class Reporter:
         self._sent: object = None  # the states of the last report that went through
         self._next = 0.0
         self._said = ""
+        self._remarked: set[int] = set()
 
     def collect(self) -> list[Observed]:
         """Every session of the machine. Raises OSError if they cannot be read."""
@@ -98,6 +99,10 @@ class Reporter:
             # Sending nothing is right: Spero then says that the machine is silent.
             self._tell(f"the sessions cannot be read: {exc}")
             return
+        for i, reader in enumerate(self.readers):  # once each: the count in it can change
+            if reader.remark and i not in self._remarked:
+                self._remarked.add(i)
+                self.say(reader.remark)
         states = [(s.id, s.state, s.waiting_for) for s in sessions]
         if now < self._next and (states == self._sent or self._sent is None):
             return

@@ -34,6 +34,7 @@ from spero.reporters.base import (
     fingerprint,
     label,
     mark_key,
+    open_files,
     processes,
     runs,
     state_folder,
@@ -235,6 +236,22 @@ def test_claude_running_without_any_record_is_said(tmp_path: Path) -> None:
     assert c.read(T0 + 90) == []
 
 
+def test_claude_running_from_a_folder_that_is_not_read_is_said(tmp_path: Path) -> None:
+    c = Claude(tmp_path)
+    c.set("idle")
+    c.procs = table(proc(10, "claude"), proc(11, "claude", parent=10))
+    assert (len(c.read(T0 + 90)), c.reader.remark) == (1, None)
+    c.procs[12] = proc(12, "claude")
+    assert [s.id for s in c.read(T0 + 90)] == [c.ID]
+    assert c.reader.remark is not None
+    assert "1 running" in c.reader.remark
+    server = Server(c.read(T0 + 90))
+    server.remark = c.reader.remark
+    for when in (1, 2, 3):
+        server.reporter.look(when)
+    assert server.said.count(c.reader.remark) == 1
+
+
 def test_sessions_under_a_skipped_folder_are_left_out(tmp_path: Path) -> None:
     c = Claude(tmp_path, skip=(tmp_path / "managed",))
     c.set("idle", cwd=str(tmp_path / "managed" / "x"))
@@ -258,8 +275,14 @@ class CodexHome:
         self.procs = table(proc(20, "codex"))
         self.lines = {20: "codex app-server"}  # what `ps` says of each process
         self.asked: set[int] = set()
-        self.reader = Codex([self.home], command_lines=self.command_lines)
+        self.held: set[str] = set()  # the files open in a Codex
+        self.reader = self.restarted()
         self.log("session_meta", id=self.ID, cwd="/src/shop", thread_source="user")
+
+    def restarted(self) -> Codex:
+        return Codex(
+            [self.home], command_lines=self.command_lines, open_files=lambda pids: self.held
+        )
 
     def command_lines(self, pids: Sequence[int]) -> list[str]:
         self.asked |= set(pids)
@@ -402,6 +425,28 @@ def test_codex_that_is_over_leaves_the_list(codex: CodexHome) -> None:
     assert codex.gone()
 
 
+def test_codex_whose_file_was_let_go_is_over(codex: CodexHome) -> None:
+    codex.procs[40] = proc(40, "codex", started=T0 - 9999)  # another one, older
+    codex.event("task_started")
+    codex.call("c1", "make")
+    codex.held = {"/dev/null", os.path.realpath(codex.rollout)}
+    assert codex.one() == ("unknown", None)
+    codex.now += 30 * 3600
+    assert not codex.gone()  # open, so not over
+    codex.held = set()  # they could not be read this time
+    assert not codex.gone()
+    codex.held = {"/dev/null"}
+    assert codex.gone()
+
+
+def test_open_files_of_this_process(tmp_path: Path) -> None:
+    path = tmp_path / "f"
+    with path.open("w"):
+        assert os.path.realpath(path) in open_files([os.getpid()])
+    assert os.path.realpath(path) not in open_files([os.getpid()])
+    assert open_files([]) == set()
+
+
 @pytest.mark.parametrize("again", [False, True], ids=["same run", "reporter restarted"])
 def test_codex_that_waits_stays_in_the_list(codex: CodexHome, again: bool) -> None:
     codex.event("task_started")
@@ -411,7 +456,7 @@ def test_codex_that_waits_stays_in_the_list(codex: CodexHome, again: bool) -> No
     for _ in range(3):
         codex.now += 2 * 24 * 3600
         if again:
-            codex.reader = Codex([codex.home], command_lines=codex.command_lines)
+            codex.reader = codex.restarted()
         (s,) = codex.reader.read(codex.procs, codex.now)
         assert (s.state, s.waiting_for, s.since) == ("waiting", "permission", T0)
 
@@ -585,6 +630,7 @@ class Server:
         self.got: list[dict[str, object]] = []
         self.said: list[str] = []
         self.sessions = sessions
+        self.remark: str | None = None
         self.reporter = Reporter(
             [self],
             url="http://127.0.0.1:1/",
