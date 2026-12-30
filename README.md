@@ -87,6 +87,7 @@ spero investigate nginx            # ask the target's investigator for a report 
 spero investigations               # the latest investigations and their reports
 spero forecast disk-root           # predictive: when a disk crosses a threshold
 spero serve                        # run the control-plane API on :8800
+spero sessions                     # agent sessions reported by your machines
 spero --version
 ```
 
@@ -105,6 +106,7 @@ exposes its live state over HTTP:
 | `/status`, `/events` | per-target health + the last action, recent events |
 | `/objects/{target}` | the target's underlying object as YAML |
 | `/logs/{target}` | last N log lines; `/logs/{target}/stream` follows over SSE |
+| `/sessions` | [agent sessions](#agent-sessions) reported by your machines |
 | `/metrics` | Prometheus text (per-target health and failure counts) |
 
 `spero top` renders a k9s-style live grid of targets and a rolling event feed. With
@@ -118,7 +120,8 @@ endpoints above instead of probing locally:
 
 Every route except `/health` and the generated API pages (`/docs`, `/redoc`,
 `/openapi.json`) is guarded by a bearer token when `SPERO_API_TOKEN`
-is set (empty means auth off, the localhost default); pass it to an observer with
+is set (empty means auth off, the localhost default). `/sessions/report` has
+[tokens of its own](#agent-sessions). Pass the API token to an observer with
 `spero top --remote <url> --token <token>`.
 
 ## Fleet operation (dial-home)
@@ -405,6 +408,78 @@ Access to the model is a setting of the machine, shared with `ask`, `diagnose` a
   best-effort, like [redaction](#data-egress-and-privacy) elsewhere;
   `SPERO_REDACT_INVESTIGATIONS=0` turns it off. `context` is not touched.
 
+## Agent sessions
+
+Spero can tell you that a coding agent (Claude Code, Codex, ...) has been waiting for your
+answer for five minutes, on any of your machines. A program on each machine sends the list
+of its sessions to `spero serve`, which applies your limits:
+
+```yaml
+sessions:
+  keep_ended_h: 24           # how long a finished session stays in the list (default)
+  show_names: false          # default: the name of a session is not put in its alerts
+  rules:                     # the first rule that matches a session applies
+    - match: {tool: claude-code}   # tool and machine, both optional
+      waiting_s: 300         # has been waiting for an answer for 5 minutes
+      rss_gb: 4              # memory, in GB of 10^9 bytes
+      context_percent: 95    # how full its context is
+      lost: true             # left the list without saying it ended
+```
+
+A limit you leave out never alerts. Each one opens its own alert on the usual
+[channel](#alerting) and closes it when things are back to normal. Memory and context have to fall 10% below
+their limit first, so that a value moving around it does not flood the channel.
+
+Every machine needs a token. `spero token add` prints it once and the store keeps only its
+hash:
+
+```bash
+spero token add laptop       # also: spero token list, spero token revoke laptop
+spero serve --policy policy.yaml
+```
+
+The machine then sends its **complete** list, at each change and at least once a minute:
+
+```bash
+curl -X POST http://127.0.0.1:8800/sessions/report \
+  -H "Authorization: Bearer $SPERO_REPORT_TOKEN" -d '
+{"version": 1, "sessions": [
+  {"id": "9967b014-574d", "tool": "claude-code",
+   "state": "waiting", "waiting_for": "permission", "since": "2026-12-30T21:09:15Z",
+   "metrics": {"context_tokens": 173012, "context_limit": 400000, "rss_bytes": 640000000}}]}'
+```
+
+| Field | Values |
+|-------|--------|
+| `id`, `tool`, `name` | letters, digits, dots and hyphens, 64 at most; `name` is optional |
+| `account` | a number that tells the accounts of a machine apart, optional; never an address or a name |
+| `state` | `working`, `idle`, `waiting`, `ended`, `stopped` (ended on purpose), `unknown` (could not be read) |
+| `waiting_for` | `permission`, `question`, `limit` (an account limit), `other` |
+| `since` | when the state began, with its time zone; without it, when Spero first saw it |
+| `metrics` | `context_tokens`, `context_limit`, `rss_bytes`, all optional |
+
+No field takes free text, and unknown fields are ignored and not kept. A session that does
+not fit is refused alone, and the answer says which one and why.
+
+- **Nothing acts on a report.** It can open or close an alert. It never triggers a
+  remediation and approves nothing. A program running under your account could read the
+  machine's token and send a false report.
+- **A token only sends, and only for its machine.** It opens no other route and cannot
+  touch the sessions of another machine. The routes that read are guarded by
+  `SPERO_API_TOKEN`: set it when `serve` can be reached from elsewhere.
+- Without a `sessions` block, or while no token exists, `/sessions/report` answers 404.
+- Waiting time is measured at the machine's last report, so a laptop that sleeps does not
+  raise an alert for each of its sessions.
+- An account limit stops many sessions at once: it gives one alert per account and per
+  machine, once `waiting_s` has passed. States that cannot be read give one per machine.
+- `unknown` closes no alert: nobody knows whether the session still waits.
+- A report holds at most 500 sessions and 256 KB, and a machine sends at most 60 a minute.
+- The list and the open alerts are in the [state store](#the-state-store) and survive a
+  restart. With a `sessions` block, `serve` refuses to start on a store it cannot write.
+  Only `serve` uses the block. It reads the policy when it starts.
+
+`spero sessions` and `GET /sessions` show the list.
+
 ## The state store
 
 Requested stops and crash-loop breaker states live in the store
@@ -466,6 +541,8 @@ turn on:
   and your `context` to the program you name, or to the model with the `claude`
   investigator, which also receives what it reads: object, pod state, events, and logs if
   `reads` names them. The summary of the report goes to the alert channel.
+- **Agent sessions**: an alert about a session names its machine, its tool, its id and the
+  limit it passed, and its name if `show_names` is on.
 - **Fleet**: `spero agent` sends its status and its events to the owner you name.
 - **API pages**: `/docs` and `/redoc`, served by `spero serve` and `spero owner`, make
   the browser that opens them load files from third parties (jsDelivr, the FastAPI

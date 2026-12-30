@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import time
 from collections.abc import Coroutine, Iterator
 
@@ -49,6 +50,8 @@ from spero.core.investigate import (
 )
 from spero.core.models import Autonomy, InvestigatorSpec, Policy, RemediationSpec, TargetPolicy
 from spero.core.policy import load_policy
+from spero.core.session_watch import SessionWatch
+from spero.core.sessions import LABEL_PATTERN, duration
 from spero.core.stop import StopState, StopStore
 from spero.investigators import IncidentEvent, Report, ReportStatus, build_investigator
 from spero.probes import build_probe
@@ -58,11 +61,14 @@ from spero.remediations import build_remediation
 from spero.store import Event, init_db, make_engine, recent_events
 from spero.store.breaker import SQLBreakerStore
 from spero.store.investigations import SQLInvestigationStore, to_timestamp
+from spero.store.sessions import SQLSessionStore
 from spero.store.state import StoreUnavailable, open_state_store, open_writable_store
 from spero.store.stop import SQLStopStore
 from spero.ui import BANNER, STATUS_STYLE
 
 app = typer.Typer(add_completion=False, help="Spero - self-healing supervision agent.")
+token_app = typer.Typer(help="Tokens of the machines that report their agent sessions.")
+app.add_typer(token_app, name="token")
 console = Console()
 # Banner header goes to stderr so stdout stays clean for piping/parsing
 # (e.g. `spero version`, table/JSON output), while still showing in a terminal.
@@ -350,6 +356,8 @@ async def _run_watch(
         with contextlib.suppress(NotImplementedError, AttributeError, ValueError):
             loop.add_signal_handler(signal.SIGHUP, reload_now.set)
 
+    if policy_obj.sessions is not None:
+        console.print("[yellow]`sessions` in the policy is only used by `spero serve`[/]")
     mode = "agentic" if ai_approve else "human-gated"
     console.print(
         f"[green]spero watching[/] {len(policy_obj.targets)} target(s) ({mode}) - Ctrl-C to stop"
@@ -567,6 +575,64 @@ def investigations(
 
 
 @app.command()
+def sessions() -> None:
+    """Show the agent sessions the machines last reported."""
+    rows = SQLSessionStore(_store_engine()).sessions()
+    if not rows:
+        console.print("[dim]no agent session reported[/]")
+        return
+    table = Table(title="Agent sessions")
+    for column in ("Machine", "Tool", "Session", "State", "For", "Context", "Memory"):
+        table.add_column(column)
+    for s in rows:
+        state = f"{s.state} ({s.waiting_for})" if s.waiting_for else s.state
+        context = "-"
+        if s.context_tokens is not None:
+            share = f" ({100 * s.context_tokens / s.context_limit:.0f}%)" if s.context_limit else ""
+            context = f"{s.context_tokens / 1000:.0f}k{share}"
+        age = duration(max(0.0, time.time() - s.since))
+        memory = "-" if s.rss_bytes is None else f"{s.rss_bytes / 1e9:.1f} GB"
+        table.add_row(s.machine, s.tool, s.name or s.id, state, age, context, memory)
+    console.print(table)
+
+
+@token_app.command("add")
+def token_add(
+    machine: str = typer.Argument(..., help="Name of the machine, as its alerts will show it."),
+) -> None:
+    """Create the token a machine reports its agent sessions with, and print it once."""
+    if not re.fullmatch(LABEL_PATTERN.strip("^$"), machine):
+        typer.echo("spero: a name takes letters, digits, dots and hyphens, 64 at most", err=True)
+        raise typer.Exit(1)
+    token = SQLSessionStore(_store_engine()).add_machine(machine)
+    if token is None:
+        typer.echo(f"spero: {machine} already has a token; revoke it first", err=True)
+        raise typer.Exit(1)
+    err_console.print("Only its hash is kept: this is the one time it is shown.", style="dim")
+    typer.echo(token)
+
+
+@token_app.command("list")
+def token_list() -> None:
+    """Show the machines that have a token, and when each last reported."""
+    machines = SQLSessionStore(_store_engine()).machines()
+    if not machines:
+        console.print("[dim]no machine has a token[/]")
+    for m in machines:
+        last = "never" if m.last_report_at is None else iso(m.last_report_at)
+        console.print(f"[bold]{m.name}[/] created {iso(m.created_at)}, last report {last}")
+
+
+@token_app.command("revoke")
+def token_revoke(machine: str = typer.Argument(..., help="Name of the machine.")) -> None:
+    """Revoke a machine's token and forget its sessions."""
+    if not SQLSessionStore(_store_engine()).remove_machine(machine):
+        typer.echo(f"spero: {machine} has no token", err=True)
+        raise typer.Exit(1)
+    console.print(f"[yellow]revoked[/] {machine}")
+
+
+@app.command()
 def forecast(
     target: str = typer.Argument(..., help="A disk target to forecast."),
     threshold: int = typer.Option(90, help="Usage percent to forecast crossing."),
@@ -664,14 +730,21 @@ def serve(
         # Requested stops still go to the store, so `spero stop` and a restart of
         # the server agree with what the API set. The breaker stays in memory; if
         # the store is unusable it starts from the states that can be read.
+        # Reported sessions need it: their tokens are kept there.
+        p = load_policy(policy)
         with _refuse_unusable_store():
-            state = open_state_store()
+            state = open_state_store(required=p.sessions is not None)
+        alerter = make_alerter(settings)
+        sessions = None
+        if p.sessions is not None and state.engine is not None:
+            sessions = SessionWatch(p.sessions, SQLSessionStore(state.engine), alerter=alerter)
         sup = Supervisor(
-            load_policy(policy),
-            alerter=make_alerter(settings),
+            p,
+            alerter=alerter,
             stop_store=state.stops,
             breaker_store=state.breakers if state.engine is None else None,
             investigations=_investigations(state.engine),
+            sessions=sessions,
         )
     uvicorn.run(create_app(supervisor=sup), host=host, port=port)
 
