@@ -671,6 +671,9 @@ def report(
         except OSError as exc:
             typer.echo(f"spero: the sessions cannot be read: {exc}", err=True)
             raise typer.Exit(1) from None
+        for reader in reporter.readers:
+            if reader.remark:
+                typer.echo(f"spero: {reader.remark}", err=True)
         return
     if url.startswith("http:") and not is_local(url):
         typer.echo("spero: the token travels unencrypted to this address", err=True)
