@@ -400,6 +400,8 @@ holds nothing else:
 - Put the permissions above in a custom role. The predefined viewer roles
   (`roles/logging.viewer`, `roles/monitoring.viewer`, `roles/run.viewer`) also work and
   open far more than one service.
+  The readings of metrics and revisions were tried on a real service with wider rights than
+  this custom role, which is not tried yet.
 - For logs, create a log view whose filter keeps the one service, grant
   `roles/logging.viewAccessor` with an IAM condition on that view, and name it in
   `cloud_run`: `log_view: projects/my-project/locations/europe-west1/buckets/my-bucket/views/orders`.
