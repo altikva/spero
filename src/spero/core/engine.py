@@ -301,9 +301,17 @@ class Engine:
             self._warn_dropped_at = self._dropped + MAX_EVENTS
 
     async def _fire(self, name: str, detail: str) -> None:
-        """Send an alert, after asking for the cause if the target wants it."""
+        """Send an alert, then ask for the cause if the target wants it.
+
+        In that order: whatever the investigator does, the alert is already out. A
+        channel that fails does not cancel the investigation.
+        """
+        try:
+            await self.alerter.fire(name, detail)
+        except Exception:
+            self._investigate(name, detail)
+            raise
         self._investigate(name, detail)
-        await self.alerter.fire(name, detail)
 
     def _close_alert(self, name: str) -> None:
         self._open_alerts.discard(name)
@@ -328,6 +336,8 @@ class Engine:
     def _investigate(self, name: str, detail: str) -> None:
         """Ask for an investigation, once per open alert. Never waits, never raises."""
         if self.investigations is None or name in self._investigated:
+            return
+        if name not in self._open_alerts:  # stopped or removed while the alert was sent
             return
         target = next((t for t in self.policy.targets if t.name == name), None)
         if target is None or target.investigate is None:

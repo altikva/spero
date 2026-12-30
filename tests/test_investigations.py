@@ -46,6 +46,7 @@ from spero.investigators import (
     Report,
     ReportStatus,
 )
+from spero.investigators.base import MAX_DETAIL, MAX_EVENT_DETAIL
 from spero.store import init_db, make_engine
 from spero.store.investigations import SQLInvestigationStore
 
@@ -216,6 +217,23 @@ def test_redacted_covers_every_text_field() -> None:
 
 
 # --- the policy ------------------------------------------------------------------
+
+
+async def test_incident_text_is_bounded_after_redaction() -> None:
+    fake = FakeInvestigator()
+    # The secret straddles the limit: cut first, its start would go through.
+    hostile = "\x1b[2J" + "a " * 992 + "pass\x00word=hunter2secret" + "b" * 5000
+    incident = _incident(
+        detail=hostile, events=[{"at": "x", "kind": "probe_fail", "detail": "c " * 4000}]
+    )
+    await run_investigation(fake, incident, WEB, timeout=5)
+    await run_investigation(fake, incident, WEB, timeout=5, redact=False)
+    masked, plain = fake.seen
+    assert "hunter" not in masked.detail
+    for seen in (masked, plain):
+        assert "\x1b" not in seen.detail
+        assert len(seen.detail) <= MAX_DETAIL + len(" [cut]")
+        assert seen.events[0].detail == "c " * (MAX_EVENT_DETAIL // 2) + " [cut]"
 
 
 def test_policy_refuses_an_undeclared_investigator() -> None:
@@ -456,6 +474,56 @@ async def test_a_failing_channel_does_not_prevent_the_investigation() -> None:
     await rig.settle()
     assert len(fake.seen) == 1
     assert not any("secret" in e.detail for e in rig.engine.events)
+
+
+@pytest.mark.parametrize("kind", ["slow", "broken", "unstartable"])
+async def test_the_alert_goes_out_before_the_investigator(kind: str) -> None:
+    order: list[str] = []
+
+    class Channel(RecordingAlerter):
+        async def fire(self, target: str, detail: str) -> None:
+            await asyncio.sleep(0.02)  # long enough for a task already created to start
+            order.append("alert")
+
+    class Investigates(FakeInvestigator):
+        def attach(self, target: TargetPolicy, *, redact: bool = True) -> None:
+            order.append("investigator")
+            if kind == "unstartable":
+                raise RuntimeError("no such program")
+
+        async def investigate(self, incident: Incident) -> Report:
+            if kind == "broken":
+                raise RuntimeError("boom")
+            return await super().investigate(incident)
+
+    fake = Investigates(gate=asyncio.Event())
+    rig = Rig(_policy(), fake, alerter=Channel())
+    async with asyncio.timeout(2):  # the slow one never ends by itself
+        await rig.cycle()
+        assert order[0] == "alert"
+        await _until(lambda: "investigator" in order)
+        assert order == ["alert", "investigator"]
+        await rig.engine.close_investigations()
+
+
+async def test_a_target_stopped_while_the_alert_is_sent_is_not_investigated() -> None:
+    sending, release = asyncio.Event(), asyncio.Event()
+
+    class Slow(RecordingAlerter):
+        async def fire(self, target: str, detail: str) -> None:
+            sending.set()
+            await release.wait()
+
+    fake = FakeInvestigator()
+    rig = Rig(_policy(), fake, alerter=Slow())
+    async with asyncio.timeout(2):
+        cycle = asyncio.create_task(rig.cycle())
+        await sending.wait()
+        await rig.engine.stop_target("web")
+        release.set()
+        await cycle
+    await rig.settle()
+    assert fake.seen == []
 
 
 async def test_an_engine_without_investigations_ignores_the_request() -> None:
