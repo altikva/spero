@@ -38,6 +38,15 @@ _VALUE = (
 
 # Ordered most-specific first. Each pattern maps a match to its replacement.
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    # Private keys, up to the next dashes: the end of the block may have been cut off
+    (
+        re.compile(
+            r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----(?:(?!-----).){0,20000}"
+            r"(?:-----END [A-Z ]{0,30}PRIVATE KEY-----)?",
+            re.DOTALL,
+        ),
+        _PLACEHOLDER,
+    ),
     # JWTs (header.payload.signature)
     (
         re.compile(r"(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{1,2000}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),

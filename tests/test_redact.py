@@ -82,6 +82,8 @@ def test_redact_knows_the_shapes_of_a_log_line(line: str) -> None:
         "password ",
         "\\",
         'token="',
+        "-----BEGIN PRIVATE KEY-----",
+        "-----BEGIN PRIVATE KEY-----" + "a" * 20_000,
     ],
 )
 def test_redact_stays_fast_on_a_hostile_line(unit: str) -> None:
@@ -90,6 +92,13 @@ def test_redact_stays_fast_on_a_hostile_line(unit: str) -> None:
         start = time.perf_counter()
         redact(line)
         assert time.perf_counter() - start < 10
+
+
+@pytest.mark.parametrize("newline", ["\n", "\\n", " "])
+def test_redact_masks_a_whole_private_key(newline: str) -> None:
+    lines = ["-----BEGIN RSA PRIVATE KEY-----", "HIDE", "HIDE==", "-----END RSA PRIVATE KEY-----"]
+    assert redact(f"key {newline.join(lines)} loaded") == "key [REDACTED] loaded"
+    assert "HIDE" not in redact(newline.join(lines[:3]))
 
 
 def test_redact_leaves_ordinary_text_alone() -> None:
