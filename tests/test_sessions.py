@@ -4,7 +4,6 @@
 # __copyright__ = "Copyright 2026 ALTIKVA."
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
-# Description: Agent sessions reported by other machines: document, rules, alerts.
 # Description: Tests for agent session reports: reception, tokens, rules, alerts, CLI.
 
 from __future__ import annotations
@@ -271,6 +270,68 @@ async def test_a_failing_channel_does_not_stop_the_checks(tmp_path: Path) -> Non
     assert b.store.snapshot().open_alerts == {"session/mac/a1/waiting"}
 
 
+async def test_an_alert_that_did_not_go_through_is_sent_again(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    b = Bench(tmp_path, spec(waiting_s=60))
+    tried: list[float] = []
+    secret = "https://hooks.example.com/T0/secret"
+
+    async def broken(target: str, detail: str) -> bool:
+        tried.append(b.now - T0)
+        if len(tried) == 1:
+            raise OSError(f"cannot reach {secret}")
+        return False
+
+    works, b.alerts.fire = b.alerts.fire, broken  # type: ignore[method-assign]
+    waiting = one(state="waiting", since=at(T0 - 600))
+    await b.report(waiting)
+    for _ in range(400):
+        b.now += 5
+        await b.watch.check()
+    assert tried == [0, 30, 90, 210, 450, 930]
+    assert "giving up" in caplog.text
+    assert secret not in caplog.text
+
+    await b.report(one(state="working"))
+    assert b.alerts.take() == [("resolve", "session/mac/a1/waiting")]
+    waiting["since"] = at(b.now - 600)
+    await b.report(waiting)
+    b.alerts.fire = works  # type: ignore[method-assign]
+    b.now += 30
+    await b.watch.check()
+    assert b.alerts.take() == [("fire", "session/mac/a1/waiting")]
+
+    b.alerts.fire = broken  # type: ignore[method-assign]
+    await b.report(waiting, one("a2", "waiting", since=at(b.now - 600)))
+    await b.report(waiting, one("a2"))
+    assert b.alerts.take() == []  # nobody heard of a2, so nothing says it is over
+
+
+@pytest.mark.parametrize("ahead", [300, -300])
+async def test_a_wrong_clock_does_not_move_a_wait(tmp_path: Path, ahead: int) -> None:
+    b = Bench(tmp_path, spec(waiting_s=200))
+    since = at(T0 + ahead)
+    for _ in range(11):
+        data = {"version": 1, "sent_at": at(b.now + ahead + b.now % 3)}
+        data["sessions"] = [one("a", "waiting", since=since)]
+        await b.watch.receive("mac", data)
+        await b.watch.check()
+        assert [s.since for s in b.store.sessions()] == [T0]
+        b.now += 50
+    assert b.alerts.take() == [("fire", "session/mac/a/waiting")]
+    with pytest.raises(core.InvalidSessionReport, match="sent_at"):
+        await b.watch.receive("mac", {**data, "sent_at": "noon"})
+
+
+async def test_the_alert_of_a_lost_session_says_so(tmp_path: Path) -> None:
+    b = Bench(tmp_path, spec(waiting_s=60))
+    await b.report(one("a", "waiting", since=at(T0 - 600)))
+    b.alerts.sent.clear()
+    await b.report()
+    assert b.alerts.sent == [("resolve", "session/mac/a/waiting", "gone without saying it ended")]
+
+
 async def test_a_silent_machine_gives_one_alert(tmp_path: Path) -> None:
     rules = SessionsSpec.model_validate({"machine_silent_s": 300, "rules": [{"waiting_s": 60}]})
     b = Bench(tmp_path, rules)
@@ -349,7 +410,7 @@ async def test_since_is_kept_while_the_state_holds_and_never_ahead(tmp_path: Pat
     await b.report(one("a", "waiting"), one("b", since=at(T0 + 5000)))
     b.now += 100
     await b.report(one("a", "waiting"), one("b", since=at(T0 + 5000)))
-    assert {s.id: s.since for s in b.store.sessions()} == {"a": T0, "b": T0 + 100}
+    assert {s.id: s.since for s in b.store.sessions()} == {"a": T0, "b": T0}
     await b.report(one("a", "waiting", waiting_for="question"), one("b"))
     assert {s.id: s.since for s in b.store.sessions()}["a"] == T0 + 100
 

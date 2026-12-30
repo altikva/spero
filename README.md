@@ -357,7 +357,8 @@ sessions:
 
 A limit you leave out never alerts. Each one opens its own alert on the usual
 [channel](#alerting) and closes it when things are back to normal. Memory and context have to fall 10% below
-their limit first, so that a value moving around it does not flood the channel.
+their limit first, so that a value moving around it does not flood the channel. When the
+channel does not answer, the alert is sent again, at most five times over about 15 minutes.
 
 Every machine needs a token. `spero token add` prints it once and the store keeps only its
 hash:
@@ -388,7 +389,8 @@ curl -X POST http://127.0.0.1:8800/sessions/report \
 | `since` | when the state began, with its time zone; without it, when Spero first saw it |
 | `metrics` | `context_tokens`, `context_limit`, `rss_bytes`, all optional |
 
-No field takes free text, and unknown fields are ignored and not kept. A session that does
+Add `"sent_at"`, the time on the machine, next to `version`: a clock that runs ahead or
+behind is then corrected. No field takes free text, and unknown fields are ignored and not kept. A session that does
 not fit is refused alone, and the answer says which one and why.
 
 - **Nothing acts on a report.** It can open or close an alert. It never triggers a
@@ -424,7 +426,9 @@ spero report --url http://127.0.0.1:8800
 
 Keep it running with launchd, systemd or `spero watch` itself. `--skip-under <folder>`
 leaves out the sessions that work under a folder, for instance when another program
-already reports them. Both tools are read in their usual place; `--claude-dir` and
+already reports them. That program then needs a token of its own, under a second machine
+name (`spero token add laptop-ci`): a report is the complete list of a machine, so two
+programs with one token would each mark the sessions of the other as lost. Both tools are read in their usual place; `--claude-dir` and
 `--codex-dir` name others.
 
 It sends states, dates and counters, and the name of the folder a session works in
@@ -437,10 +441,15 @@ It sends states, dates and counters, and the name of the folder a session works 
 - **Codex**: read from its session files. They do not say that Codex waits for a
   permission, so it needs one hook: merge what `spero report --codex-hook` prints into
   `~/.codex/hooks.json`, then approve it when Codex asks. The hook writes the time and a
-  hash of the command under `~/.local/state/spero`. Without it, a session with a call under
-  way is `unknown`. Several sessions can share one Codex process, so no memory is sent, and
-  Codex does not say when a session is closed: one that did nothing for an hour is reported
-  as ended.
+  hash of the command, keyed with a secret of the machine, under `~/.local/state/spero`. Without it, a session with a call under
+  way is `unknown`. To see that the permission was given, the command lines of what Codex
+  started since the request are compared with that hash, in memory. Those of other programs
+  are not read. Several sessions can share one Codex process, so no memory is sent.
+- **Codex does not say when a session is closed.** One that waits stays in the list for as
+  long as it waits. One that did nothing for an hour leaves it and becomes `lost`, since
+  its end is a guess: leave `lost` out of the rule for Codex if you do not want that alert.
+- **Accounts** are numbered in the order they are seen on the machine, and only the number
+  is sent. For Claude Code an account is the one signed in, for Codex it is the folder.
 
 CI runs both tools every day in their latest version, on a fake model, to notice when these
 files change (`trials/agent_trial.py`).

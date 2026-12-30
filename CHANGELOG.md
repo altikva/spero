@@ -35,7 +35,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`spero report`**: reports the Claude Code and Codex sessions of a machine to
   `spero serve`, on macOS and Linux: states, context, memory, account limits, never text.
   Codex needs one hook, printed by `spero report --codex-hook`. `machine_silent_s` in the
-  `sessions` block gives one alert when a machine stops reporting.
+  `sessions` block gives one alert when a machine stops reporting. An alert about a
+  session that the channel did not take is sent again, five times at most.
 
 ### Fixed
 

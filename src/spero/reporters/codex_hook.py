@@ -23,27 +23,32 @@ import sys
 import time
 from pathlib import Path
 
-from spero.reporters.base import fingerprint
+from spero.reporters.base import fingerprint, mark_key, state_folder
+
+# Codex waits for the hook and gives it 5 seconds. The note matters more than the number.
+_PS_S = 2.0
 
 
 def notes_folder() -> Path:
-    state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
-    return Path(state) / "spero" / "codex"
+    return state_folder() / "codex"
 
 
 def codex_process() -> int | None:
     """The Codex that runs this hook, directly or through a shell."""
-    pid = os.getppid()
+    done = subprocess.run(
+        ["ps", "-A", "-o", "pid=,ppid=,comm="], capture_output=True, text=True, timeout=_PS_S
+    )
+    parents: dict[int, tuple[int, str]] = {}
+    for line in done.stdout.splitlines():
+        with contextlib.suppress(ValueError):
+            pid, parent, program = line.split(None, 2)
+            parents[int(pid)] = (int(parent), os.path.basename(program.strip()))
+    current = os.getppid()
     for _ in range(4):
-        done = subprocess.run(
-            ["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True, timeout=2
-        )
-        parent, _, program = done.stdout.strip().partition(" ")
-        if os.path.basename(program.strip()) == "codex":
-            return pid
-        if not parent.isdigit() or int(parent) <= 1:
-            break
-        pid = int(parent)
+        above, program = parents.get(current, (0, ""))
+        if program == "codex":
+            return current
+        current = above
     return None
 
 
@@ -53,7 +58,10 @@ def note(text: str, now: float, pid: int | None = None) -> None:
     if not re.fullmatch(r"[0-9A-Za-z-]{8,64}", session):
         return
     asked = data.get("tool_input")
-    mark = fingerprint(asked.get("command")) if isinstance(asked, dict) else None
+    mark = None
+    if isinstance(asked, dict):
+        with contextlib.suppress(OSError):
+            mark = fingerprint(asked.get("command"), mark_key())
     folder = notes_folder()
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     line = json.dumps({"at": now, "mark": mark, "pid": pid}) + "\n"
