@@ -24,7 +24,8 @@ from spero.config import settings
 from spero.core.investigate import run_investigation
 from spero.core.models import Policy, TargetPolicy
 from spero.investigators import ClaudeInvestigator, Incident, Report, ReportStatus
-from spero.investigators.reads import MAX_CHARS, reads_for
+from spero.investigators.claude import MAX_READ_CHARS, MAX_READS
+from spero.investigators.reads import MAX_CHARS, MAX_LOGS, ReadError, reads_for
 from spero.providers.command import CommandResult
 from spero.providers.kubernetes import KubernetesProvider
 from spero.store import Event, init_db, make_engine, session_scope
@@ -94,7 +95,12 @@ EVENTS = {
         for kind, name, reason in (
             ("Pod", "orders-7f-abc", "BackOff"),
             ("ReplicaSet", "orders-7f", "FailedCreate"),
+            ("Pod", "orders-6d4f8bbc5-x2x4z", "GonePod"),
+            ("ReplicaSet", "orders-6d4f8bbc5", "GoneSet"),
             ("Pod", "billing-1", "NotOurs"),
+            ("Deployment", "orders-admin", "NotOurs"),
+            ("ReplicaSet", "orders-admin-6d4f8bbc5", "NotOurs"),
+            ("Pod", "orders-admin-6d4f8bbc5-x2x4z", "NotOurs"),
         )
     ]
 }
@@ -211,9 +217,11 @@ async def _run(target: TargetPolicy | None = None, *, redact: bool = True, **kw:
 # --- reads ------------------------------------------------------------------------
 
 
-async def _read(name: str, target: TargetPolicy | None = None, **args: object) -> str:
+async def _read(
+    name: str, target: TargetPolicy | None = None, *, redact: bool = True, **args: object
+) -> str:
     read = next(r for r in reads_for(target or WITH_LOGS) if r.name == name)
-    return await read.run(read.args.model_validate(args))
+    return await read.text(read.args.model_validate(args), redact=redact)
 
 
 async def test_object_hides_environment_values_wherever_they_are(kubectl: object) -> None:
@@ -234,6 +242,8 @@ async def test_events_of_other_services_are_left_out(kubectl: object) -> None:
     text = await _read("kubernetes_events")
     assert "BackOff" in text
     assert "FailedCreate" in text
+    assert "GonePod" in text
+    assert "GoneSet" in text
     assert "NotOurs" not in text
 
 
@@ -245,12 +255,153 @@ async def test_log_arguments_are_bounded(kubectl: ScriptedProvider) -> None:
             await _read("kubernetes_logs", **bad)
 
 
-async def test_a_long_log_keeps_its_end(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider = Kubectl(lambda argv: CommandResult(0, "x" * MAX_CHARS + "the end", "", ""))
-    monkeypatch.setattr("spero.investigators.reads.make_provider", lambda spec: provider)
+def _logs_of(pods: list[dict[str, Any]], log: Callable[[str, str], CommandResult]) -> Any:
+    """kubectl for a deployment with these pods; ``log`` gets a pod and a container."""
+
+    def answer(argv: list[str]) -> CommandResult:
+        if argv[0] == "logs":
+            return log(argv[1].removeprefix("pod/"), argv[argv.index("-c") + 1])
+        if "pods" in argv:
+            return CommandResult(0, json.dumps({"items": pods}), "", "")
+        return _kubectl(argv)
+
+    return answer
+
+
+def _pod(name: str, *, ready: bool = True, **restarts: int) -> dict[str, Any]:
+    return {
+        "metadata": {"name": name},
+        "status": {
+            "conditions": [{"type": "Ready", "status": str(ready)}],
+            "containerStatuses": [
+                {"name": c, "restartCount": n, "ready": ready} for c, n in restarts.items()
+            ],
+        },
+    }
+
+
+@pytest.fixture
+def cluster(monkeypatch: pytest.MonkeyPatch) -> Callable[..., ScriptedProvider]:
+    def script(pods: list[dict[str, Any]], log: Any) -> ScriptedProvider:
+        provider = Kubectl(_logs_of(pods, log))
+        monkeypatch.setattr("spero.investigators.reads.make_provider", lambda spec: provider)
+        return provider
+
+    return script
+
+
+async def test_the_crashing_replica_is_read_and_not_drowned(cluster: Any) -> None:
+    def log(pod: str, container: str) -> CommandResult:
+        text = "Traceback: DB_URL" if pod == "orders-c" else "fine\n" * 20_000
+        return CommandResult(0, text, "", "")
+
+    pods = [_pod("orders-a", app=0), _pod("orders-b", app=0), _pod("orders-c", ready=False, app=9)]
+    cluster(pods, log)
     text = await _read("kubernetes_logs")
-    assert text.endswith("the end")
-    assert "7 earlier characters cut" in text
+    assert text.startswith("--- orders-c/app\nTraceback: DB_URL\n--- end of orders-c/app")
+    assert "--- end of orders-a/app" in text
+    assert "earlier characters cut" in text
+    assert len(text) < MAX_CHARS + 500
+
+    only = await _read("kubernetes_logs", pod="orders-c")
+    assert "orders-a" not in only
+    with pytest.raises(ReadError, match="not a pod of the target"):
+        await _read("kubernetes_logs", pod="billing-1")
+
+
+async def test_one_container_without_a_log_does_not_hide_the_others(cluster: Any) -> None:
+    def log(pod: str, container: str) -> CommandResult:
+        if container == "sidecar":
+            return CommandResult(1, "", "container is waiting to start: password=hunter2", "")
+        return CommandResult(0, "KeyError: DB_URL", "", "")
+
+    kubectl = cluster([_pod("orders-a", app=3, sidecar=0)], log)
+    text = await _read("kubernetes_logs")
+    assert "KeyError" in text
+    assert "could not be read: container is waiting" in text
+    assert "hunter2" not in text
+    # Only a container that restarted has a previous one.
+    kubectl.commands.clear()
+    assert "sidecar" not in await _read("kubernetes_logs", previous=True)
+    assert sum(c[0] == "logs" for c in kubectl.commands) == 1
+
+
+async def test_the_containers_left_out_are_named(cluster: Any) -> None:
+    pods = [_pod(f"orders-{n}", app=0) for n in range(MAX_LOGS + 2)]
+    kubectl = cluster(pods, lambda pod, container: CommandResult(0, "fine", "", ""))
+    text = await _read("kubernetes_logs", lines=60)
+    assert f"[2 more containers not read: orders-{MAX_LOGS}/app" in text
+    logs = [c for c in kubectl.commands if c[0] == "logs"]
+    assert len(logs) == MAX_LOGS
+    assert logs[0][logs[0].index("--tail") + 1] == str(60 // MAX_LOGS)
+
+
+async def test_a_reading_is_masked_before_it_is_cut(cluster: Any) -> None:
+    # The cut falls inside the value: cut first, its end would go out as is.
+    end = "\n--- end of orders-a/app"
+    tail = "b " * ((MAX_CHARS - len(end)) // 2 - 4)
+    cluster(
+        [_pod("orders-a", app=0)],
+        lambda pod, container: CommandResult(
+            0, "a " * 500 + "password=hunter2secret " + tail, "", ""
+        ),
+    )
+    raw = await _read("kubernetes_logs", redact=False)
+    assert "password" not in raw  # the case is the right one
+    assert "secret" in raw
+    text = await _read("kubernetes_logs")
+    assert "secret" not in text
+    assert "earlier characters cut" in text
+
+
+async def test_a_huge_log_is_trimmed_at_a_line_before_it_is_masked(cluster: Any) -> None:
+    log = "password=" + "hunter2 secret " * 40_000 + "\nthe end"
+    cluster([_pod("orders-a", app=0)], lambda pod, container: CommandResult(0, log, "", ""))
+    text = await _read("kubernetes_logs")
+    assert "secret" not in text
+    assert "the end" in text
+
+
+async def test_arguments_and_probe_headers_are_masked(monkeypatch: pytest.MonkeyPatch) -> None:
+    container = {
+        "name": "app",
+        "command": ["/bin/orders", "-pS3CRET", "--key=S3CRET"],
+        "args": ["--verbose", "-c", "curl -u ana:S3CRET x"],
+        "livenessProbe": {
+            "httpGet": {"httpHeaders": [{"name": "X-Key", "value": "S3CRET"}], "path": "/up"},
+        },
+    }
+    data = {"spec": {"template": {"spec": {"containers": [container]}}}}
+    provider = Kubectl(lambda argv: CommandResult(0, json.dumps(data), "", ""))
+    monkeypatch.setattr("spero.investigators.reads.make_provider", lambda spec: provider)
+    text = await _read("kubernetes_object", redact=False)
+    assert "S3CRET" not in text
+    for kept in ("/bin/orders", "--key=***", "--verbose", "X-Key", "/up"):
+        assert kept in text
+
+
+async def test_the_selector_keeps_all_its_conditions(cluster: Any) -> None:
+    provider = cluster([], lambda pod, container: CommandResult(0, "", "", ""))
+    selector = {
+        "matchLabels": {"app": "orders"},
+        "matchExpressions": [
+            {"key": "tier", "operator": "In", "values": ["web", "api"]},
+            {"key": "canary", "operator": "DoesNotExist"},
+        ],
+    }
+    first = provider._handler
+
+    def answer(argv: list[str]) -> CommandResult:
+        if "deployment/orders" in argv:
+            return CommandResult(0, json.dumps({"spec": {"selector": selector}}), "", "")
+        return first(argv)
+
+    provider._handler = answer
+    await _read("kubernetes_logs")
+    assert "app=orders,tier in (web,api),!canary" in provider.commands[-1]
+    selector["matchExpressions"] = [{"key": "tier", "operator": "Near"}]
+    with pytest.raises(ReadError, match="unknown selector operator"):
+        await _read("kubernetes_logs")
 
 
 @pytest.mark.parametrize(
@@ -360,6 +511,29 @@ async def test_a_call_cut_short_is_not_run(
     assert report.status is ReportStatus.failed
     assert stop in report.summary
     assert kubectl.commands == []
+
+
+async def test_one_turn_cannot_ask_for_everything(
+    kubectl: ScriptedProvider, model: Callable[..., Model]
+) -> None:
+    api = model(_use(*[("kubernetes_pods", {})] * 40), _use(("submit_report", REPORT)))
+    await _run()
+    results = api.results(1)
+    assert len(results) == 40  # every call needs an answer
+    assert [r["is_error"] for r in results] == [False] * MAX_READS + [True] * (40 - MAX_READS)
+    assert "readings per turn" in results[-1]["content"]
+    assert sum("pods" in c for c in kubectl.commands) == MAX_READS
+
+
+async def test_the_text_of_one_turn_is_bounded(cluster: Any, model: Callable[..., Model]) -> None:
+    cluster([_pod("orders-a", app=0)], lambda p, c: CommandResult(0, "word " * 9000, "", ""))
+    calls = [("kubernetes_logs", {})] * 3 + [("kubernetes_pods", {})]
+    api = model(_use(*calls), _use(("submit_report", REPORT)))
+    await _run()
+    results = api.results(1)
+    assert [r["is_error"] for r in results] == [False, False, True, False]
+    assert "too much text" in results[2]["content"]
+    assert sum(len(r["content"]) for r in results) < MAX_READ_CHARS + 500
 
 
 async def test_turns_and_tokens_are_bounded(kubectl: object, model: Callable[..., Model]) -> None:

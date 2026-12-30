@@ -355,16 +355,21 @@ nothing that writes, and it cannot name another object, namespace or cluster.
 
 | `reads` | What the model can ask for |
 |---|---|
-| `kubernetes` | the supervised object (environment values masked), the state of its pods, their events |
-| `kubernetes-logs` | up to 500 of the latest log lines of its pods, or of the containers before a crash |
+| `kubernetes` | the supervised object (values of environment variables, arguments and probe headers masked), the state of its pods, their events |
+| `kubernetes-logs` | up to 500 of the latest log lines of its pods, or of the containers before a crash: 6 containers at once, the pods in the worst state first |
 
 Spero reads with its own `kubectl` access, which needs `get` and `list` on the object, `pods`
 and `events`, and on `pods/log` for the logs. What it is refused is reported as not read.
+The role in [`deploy/k8s/base`](./deploy/k8s/README.md) grants neither `events` nor
+`pods/log`: add them if you want those readings in the cluster.
 
 Logs are off unless `reads` names them: they can hold personal data, and what is read goes
 to the model's provider. Without them, the message an ended container left is hidden too,
 since Kubernetes can put the end of the log there. On a host target the model has only the
-incident and its last events. One reading is cut at 20,000 characters.
+incident and its last events.
+
+One reading is cut at 20,000 characters, after likely secrets are masked. A turn of the
+model gets 5 readings and 45,000 characters at most.
 
 The report ends with the tokens used, which is what the investigation costs. `max_tokens` is
 checked after each call to the model, which then gets one last call to give its report, so

@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from spero.ai.redact import redact
@@ -35,6 +37,65 @@ def test_redact_scrubs_secrets(secret: str) -> None:
     assert raw not in out
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"password": "HIDE ME", "user": "ana"}',
+        '{"db_password":"HIDE\\"ME","user":"ana"}',
+        "{'apiKey': 'HIDE', 'user': 'ana'}",
+        r'{"msg": "{\"client_secret\": \"HIDE ME\", \"user\": \"ana\"}"}',
+        "DB_PASSWORD=HIDE user=ana",
+        "AWS_SECRET_ACCESS_KEY=HIDE user=ana",
+        "SECRET_KEY_BASE=HIDE user=ana",
+        "DB_PASSWORD_2: HIDE user=ana",
+        "/pay?access_token=HIDE user=ana",
+        "app --db-password=HIDE --user=ana",
+        "app --db-password HIDE --user=ana",
+        "postgres://ana:HIDE@db.internal/orders",
+        "redis://:HIDE@cache:6379 user=ana",
+        "amqp://ana:HI@DE@mq/ up",
+        "Authorization: Basic HIDE user=ana",
+        '"password": "HIDE ME cut before its clos',
+    ],
+)
+def test_redact_knows_the_shapes_of_a_log_line(line: str) -> None:
+    out = redact(line)
+    assert "[REDACTED]" in out
+    for piece in ("HIDE", "ME", "HI@", "DE@"):
+        assert piece not in out
+    if "ana" in line:
+        assert "ana" in out  # the rest of the line is still there
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "a",
+        "a.",
+        "-",
+        "eyJ",
+        "-eyJ",
+        "eyJa.",
+        "a@",
+        "://a:",
+        "password",
+        "password ",
+        "\\",
+        'token="',
+    ],
+)
+def test_redact_stays_fast_on_a_hostile_line(unit: str) -> None:
+    text = "password=" + unit * (200_000 // len(unit))
+    for line in (text, text.removeprefix("password=")):
+        start = time.perf_counter()
+        redact(line)
+        assert time.perf_counter() - start < 10
+
+
 def test_redact_leaves_ordinary_text_alone() -> None:
-    text = "nginx.service inactive (exit code 3) after 2 failures"
-    assert redact(text) == text
+    for text in (
+        "nginx.service inactive (exit code 3) after 2 failures",
+        "GET http://orders:8080/pay 503 in 12ms, tokens: 5, monkey=1",
+        '{"level": "error", "msg": "disk full", "attempt": 3}',
+    ):
+        assert redact(text) == text
