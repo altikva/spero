@@ -154,6 +154,15 @@ async def test_logs_are_asked_for_one_service_and_a_bounded_window(google: Googl
         assert part in sent["filter"]
 
 
+async def test_logs_go_through_the_named_view_and_stay_filtered(google: Google) -> None:
+    view = "projects/my-project/locations/europe-west1/buckets/orders/views/orders-only"
+    reads = cloud_run.cloud_run_reads(CloudRunScope.model_validate(_scope(log_view=view)))
+    await reads[0].run(reads[0].args.model_validate({}))
+    sent = json.loads(google.requests[0].content)
+    assert sent["resourceNames"] == [view]
+    assert 'resource.labels.service_name="orders"' in sent["filter"]
+
+
 async def test_logs_are_short_lines_in_order_without_the_caller(google: Google) -> None:
     lines = (await _read("logs")).splitlines()
     assert len(lines) == 3
@@ -248,6 +257,12 @@ def test_only_the_allowed_kinds_are_offered() -> None:
         {"region": "../global"},
         {"service": "a/b"},
         {"organization": "x"},
+        {"log_view": "projects/my-project"},
+        {"log_view": "projects/my-project/locations/eu/buckets/b/views/v/../w"},
+        {
+            "log_view": "projects/my-project/locations/eu/buckets/b/views/v",
+            "reads": ["metrics"],
+        },
     ],
 )
 def test_a_bad_scope_is_refused_at_load(bad: dict[str, object]) -> None:

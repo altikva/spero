@@ -11,7 +11,7 @@
 The policy names the project, the region and the service, and which of the three kinds
 of reading is allowed. The model only picks a time window, a severity, a word to look
 for or a metric from a list. Credentials are Google's application default ones: what
-they may do is decided by their IAM roles, so give them viewer roles only.
+they may do is decided by IAM, so give them the few permissions the README lists.
 """
 
 from __future__ import annotations
@@ -140,7 +140,7 @@ class _CloudRun:
             "POST",
             f"{_LOGGING}/entries:list",
             json={
-                "resourceNames": [f"projects/{self.scope.project}"],
+                "resourceNames": [self.scope.log_view or f"projects/{self.scope.project}"],
                 "filter": " AND ".join(parts),
                 "orderBy": "timestamp desc",
                 "pageSize": args.entries,

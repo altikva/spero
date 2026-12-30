@@ -379,16 +379,29 @@ A target can also name the Cloud Run service behind it, whatever its probe is:
         reads: [metrics, revisions]   # required: logs, metrics, revisions
 ```
 
-| `cloud_run.reads` | What the model can ask for | Role to grant on the project |
+| `cloud_run.reads` | What the model can ask for | Permissions Spero needs |
 |---|---|---|
-| `logs` | up to 200 log entries, by time, severity and text, without callers' addresses or query strings | `roles/logging.viewer` |
-| `metrics` | requests by response class, 95th percentile latency, instances, memory and processor, over 7 days at most | `roles/monitoring.viewer` |
-| `revisions` | the service and its last 10 revisions: conditions, image, limits, traffic, without environment variables | `roles/run.viewer` |
+| `logs` | up to 200 log entries, by time, severity and text, without callers' addresses or query strings | `roles/logging.viewAccessor` on one log view, see below |
+| `metrics` | requests by response class, 95th percentile latency, instances, memory and processor, over 7 days at most | `monitoring.timeSeries.list` |
+| `revisions` | the service and its last 10 revisions: conditions, image, limits, traffic, without environment variables | `run.services.get`, `run.revisions.list` |
 
 This needs the `gcp` extra and [application default
 credentials](https://cloud.google.com/docs/authentication/application-default-credentials).
-Use an identity that holds only those roles: `reads` limits the model, IAM limits Spero.
-On a production service whose logs hold personal data, `metrics` alone is a good start.
+`reads` limits the model, and only IAM limits Spero, so give it an identity of its own that
+holds nothing else:
+
+- Put the permissions above in a custom role. The predefined viewer roles
+  (`roles/logging.viewer`, `roles/monitoring.viewer`, `roles/run.viewer`) also work and
+  open far more than one service.
+- For logs, create a log view whose filter keeps the one service, grant
+  `roles/logging.viewAccessor` with an IAM condition on that view, and name it in
+  `cloud_run`: `log_view: projects/my-project/locations/europe-west1/buckets/my-bucket/views/orders`.
+  Without `log_view`, Spero reads the project's logs and filters them itself, which takes
+  `roles/logging.viewer`: every service's logs are then open to that identity.
+- `run.revisions.list` returns the values of environment variables. Spero drops them, but
+  the identity can read them: keep secrets in Secret Manager, or leave `revisions` out.
+- For production, use a separate identity with no permission on logs, and `metrics` alone
+  or with `revisions`. A mistake in the policy then opens nothing.
 
 One reading is cut at 20,000 characters. The report ends with the tokens used, which is what
 the investigation costs. `max_tokens` is checked after each call to the model, which then
@@ -403,6 +416,10 @@ Access to the model is a setting of the machine, shared with `ask`, `diagnose` a
 | `SPERO_AI_PLATFORM=vertex` | go through Google Cloud, with its application default credentials and no key |
 | `SPERO_AI_PROJECT`, `SPERO_AI_REGION` | the Google Cloud project, and the region (default `global`) |
 | `SPERO_AI_MODEL` | default `claude-opus-5-5` |
+
+What was read, logs included, goes to that region. `global` does not say where it is
+processed: name a region, or `eu` or `us`, if your data has to stay somewhere, and check
+that the model is offered there.
 
 ### Limits and safety
 

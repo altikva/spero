@@ -115,6 +115,19 @@ class CloudRunScope(BaseModel):
     service: str = Field(pattern=r"^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")
     # No default: logs are more sensitive than metrics, so the policy has to choose.
     reads: list[Literal["logs", "metrics", "revisions"]] = Field(min_length=1)
+    # Read the logs through this view, so that IAM can grant one service's logs only.
+    # Unset: the whole project's, filtered by Spero.
+    log_view: str | None = Field(
+        default=None,
+        pattern=r"^projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/locations/[a-z0-9-]{1,63}"
+        r"/buckets/[A-Za-z0-9_.-]{1,100}/views/[A-Za-z0-9_.-]{1,100}$",
+    )
+
+    @model_validator(mode="after")
+    def _view_is_for_logs(self) -> CloudRunScope:
+        if self.log_view is not None and "logs" not in self.reads:
+            raise ValueError("log_view has no effect unless reads names logs")
+        return self
 
 
 class InvestigateSpec(BaseModel):
