@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import DateTime, String, Text
+from sqlalchemy import DateTime, Float, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -93,3 +93,41 @@ class InvestigationRow(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     report: Mapped[str] = mapped_column(Text, default="")  # JSON
+
+
+class SessionMachineRow(Base):
+    """A machine allowed to report its agent sessions (see ``spero.core.sessions``)."""
+
+    __tablename__ = "session_machine"
+
+    machine: Mapped[str] = mapped_column(String(64), primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64), unique=True)  # SHA-256 of its token
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_report_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SessionRow(Base):
+    """One agent session, as its machine last described it."""
+
+    __tablename__ = "agent_session"
+
+    machine: Mapped[str] = mapped_column(String(64), primary_key=True)
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tool: Mapped[str] = mapped_column(String(64))
+    name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    account: Mapped[str | None] = mapped_column(String(6), nullable=True)
+    state: Mapped[str] = mapped_column(String(16))
+    waiting_for: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    since: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    context_tokens: Mapped[float | None] = mapped_column(Float, nullable=True)
+    context_limit: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rss_bytes: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class SessionAlertRow(Base):
+    """An alert about sessions that is open, so that a restart does not send it again."""
+
+    __tablename__ = "session_alert"
+
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
