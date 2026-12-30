@@ -155,8 +155,8 @@ async def test_no_default_limit(tmp_path: Path) -> None:
     [
         (
             {"state": "waiting", "waiting_for": "limit"},
-            "session/mac/limit",
-            "3 sessions held back by an account limit",
+            "session/mac/limit/claude-code/default",
+            "3 claude-code sessions held back by an account limit",
         ),
         (
             {"state": "unknown"},
@@ -176,6 +176,53 @@ async def test_what_hits_every_session_at_once_gives_one_alert(
     assert b.alerts.sent == []  # one is still held back
     await b.report(one("a0"), one("a1"), one("a2"))
     assert b.alerts.sent == [("resolve", key, "back to normal")]
+
+
+async def test_each_account_has_its_own_limit_alert(tmp_path: Path) -> None:
+    b = Bench(tmp_path, spec(waiting_s=300))
+    held = {"state": "waiting", "waiting_for": "limit", "since": at(T0 - 400)}
+    key = "session/mac/limit/claude-code"
+    await b.report(one("a", account="1", **held), one("b", account="2"))
+    text = "1 claude-code session held back by a limit of account 1"
+    assert b.alerts.sent == [("fire", f"{key}/1", text)]
+    b.alerts.sent.clear()
+    second = one("b", account="2", **held)
+    await b.report(one("a", account="1", **held), second)
+    assert b.alerts.take() == [("fire", f"{key}/2")]
+    await b.report(one("a", account="1"), second)
+    assert b.alerts.sent[-1] == ("resolve", f"{key}/1", "back to normal")
+
+
+async def test_an_unreadable_session_opens_no_waiting_alert_and_closes_none(tmp_path: Path) -> None:
+    b = Bench(tmp_path, spec(waiting_s=300, rss_gb=4))
+    asks = one("a", "waiting", waiting_for="permission", since=at(T0 - 400))
+    held = one("b", "waiting", waiting_for="limit", since=at(T0 - 400), account="1")
+    heavy = one("c", metrics={"rss_bytes": 5e9})
+    await b.report(asks, held, heavy)
+    assert len(b.alerts.take()) == 3
+    lost_sight = [one(id, "unknown", since=at(T0 - 400), account="1") for id in "abc"]
+    await b.report(*lost_sight, one("d", "unknown", since=at(T0 - 400)))
+    assert b.alerts.take() == [("fire", "session/mac/unknown")]
+    await b.report(one("a"), one("b", account="1"), one("c", metrics={"rss_bytes": 1e9}))
+    assert {event for event, _ in b.alerts.take()} == {"resolve"}
+    assert b.watch.store.snapshot().open_alerts == set()
+
+
+SECRET = "hunter2-not-for-sale"
+
+
+async def test_a_secret_goes_nowhere(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    b = Bench(tmp_path, spec(waiting_s=300))
+    waiting = one("a", "waiting", waiting_for="permission", since=at(T0 - 400))
+    receipt = await b.report(
+        {**waiting, "command": f"login {SECRET}", "prompt": SECRET},
+        one("b", name=f"login {SECRET}"),
+        one("c", account=f"{SECRET}@example.com"),
+    )
+    assert len(b.alerts.sent) == 1
+    kept = b"".join(p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
+    assert SECRET.encode() not in kept
+    assert SECRET not in f"{receipt} {b.alerts.sent} {caplog.text}"
 
 
 async def test_the_first_matching_rule_applies(tmp_path: Path) -> None:
