@@ -41,6 +41,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The default model is `claude-opus-5-5` instead of `claude-sonnet-4-6`. It costs more per
   token: set `SPERO_AI_MODEL` to keep the previous one.
+- Redaction recognizes more secrets: quoted keys as in JSON, keys with a prefix such as
+  `DB_PASSWORD`, passwords in a URL, command line options and Basic credentials.
 - The `ai` extra needs `anthropic` 2.25 or later.
 
 ### Fixed
