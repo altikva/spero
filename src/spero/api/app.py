@@ -25,6 +25,7 @@ from pydantic import ValidationError
 
 from spero import __version__
 from spero.api.auth import make_auth_dependency
+from spero.api.sessions import session_router
 from spero.config import Settings
 from spero.config import settings as default_settings
 from spero.core.policy import load_policy
@@ -187,6 +188,7 @@ def create_app(settings: Settings | None = None, supervisor: Supervisor | None =
             ],
         }
 
+    app.include_router(session_router(supervisor, auth))
     return app
 
 

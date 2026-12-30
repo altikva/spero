@@ -18,6 +18,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
+from spero.core.sessions import SessionsSpec
+
 
 class Autonomy(StrEnum):
     """How much a remediation may act on its own.
@@ -207,6 +209,8 @@ class Policy(BaseModel):
     targets: list[TargetPolicy] = Field(default_factory=list)
     investigators: dict[str, InvestigatorSpec] = Field(default_factory=dict)
     investigation_limits: InvestigationLimits = Field(default_factory=InvestigationLimits)
+    # Agent sessions reported by other machines, handled by `spero serve` only.
+    sessions: SessionsSpec | None = None
 
     @model_validator(mode="after")
     def _unique_target_names(self) -> Policy:
