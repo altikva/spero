@@ -25,6 +25,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a time and per day. A report never triggers a remediation. New commands
   `spero investigate` and `spero investigations`, new route `GET /investigations`, new
   `investigation` table in the store. See the README and ADR-0002.
+- **Agent sessions**: `spero serve` receives the list of coding agent sessions of each
+  machine on `POST /sessions/report` and alerts when one waits for an answer, uses too much
+  memory, fills its context or disappears, with limits set in a `sessions` block of the
+  policy. Each machine has a token that can only send (`spero token add`, `list`, `revoke`).
+  `spero sessions` and `GET /sessions` show the list. New tables `session_machine`,
+  `agent_session` and `session_alert` in the store. Without the block nothing changes. See
+  the README and ADR-0003.
 
 ### Fixed
 

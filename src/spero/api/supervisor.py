@@ -27,6 +27,7 @@ from spero.core.engine import Approver as ApproverType
 from spero.core.engine import Engine, TargetOutcome, deny_all
 from spero.core.investigate import Investigations, iso
 from spero.core.models import Policy, TargetPolicy
+from spero.core.session_watch import SessionWatch
 from spero.core.stop import StopStore
 from spero.core.watch import watch
 
@@ -45,8 +46,10 @@ class Supervisor:
         stop_store: StopStore | None = None,
         breaker_store: BreakerStore | None = None,
         investigations: Investigations | None = None,
+        sessions: SessionWatch | None = None,
     ) -> None:
         self.policy = policy
+        self.sessions = sessions
         if store_engine is not None:
             from sqlalchemy import Engine as SAEngine
 
@@ -71,6 +74,7 @@ class Supervisor:
         self.latest: dict[str, TargetOutcome] = {}
         self._stop = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._session_task: asyncio.Task[None] | None = None
 
     def _on_outcome(self, outcome: TargetOutcome) -> None:
         self.latest[outcome.target] = outcome
@@ -86,12 +90,17 @@ class Supervisor:
                 stop=self._stop,
             )
         )
+        if self.sessions is not None:
+            self._session_task = asyncio.create_task(self.sessions.run(self._stop))
 
     async def stop(self) -> None:
         self._stop.set()
         if self._task is not None:
             await self._task
             self._task = None
+        if self._session_task is not None:
+            await self._session_task
+            self._session_task = None
 
     async def stop_target(self, name: str, reason: str = "") -> bool:
         """Stop supervising the named target on request. Raises KeyError if unknown.
