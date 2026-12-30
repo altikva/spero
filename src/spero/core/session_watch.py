@@ -34,6 +34,8 @@ from spero.core.sessions import (
 logger = logging.getLogger(__name__)
 
 _TICK_S = 5.0
+# Two checks further apart than this: the host slept, and no report could arrive.
+_SLEPT_S = 60.0
 
 
 class SessionWatch:
@@ -55,6 +57,7 @@ class SessionWatch:
         self.store = store
         self.alerter = alerter or NullAlerter()
         self.clock = clock
+        self._listening_since = self._checked_at = clock()
         self._wake = asyncio.Event()
         self._lock = asyncio.Lock()
         self._recent: dict[str, deque[float]] = {}
@@ -99,7 +102,17 @@ class SessionWatch:
             now = self.clock()
             await asyncio.to_thread(self.store.purge, now - self.spec.keep_ended_h * 3600)
             snap = await asyncio.to_thread(self.store.snapshot)
-        wanted = breaches(self.spec, snap.machines, snap.sessions, snap.open_alerts)
+        if now - self._checked_at > _SLEPT_S:
+            self._listening_since = now
+        self._checked_at = now
+        wanted = breaches(
+            self.spec,
+            snap.machines,
+            snap.sessions,
+            snap.open_alerts,
+            now=now,
+            listening_since=self._listening_since,
+        )
         live = {f"session/{s.machine}/{s.id}" for s in snap.sessions if not s.finished}
         # Recorded first: if the store cannot take it, the alert must not be sent again
         # at every check.
