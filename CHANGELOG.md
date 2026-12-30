@@ -28,6 +28,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `spero diagnose` and `spero ask` no longer say that no model is configured when the
+  model refused the key or could not be reached. They print the reason and exit with 1.
 - Text in square brackets in an event no longer disappears from the event panel of
   `spero top`.
 

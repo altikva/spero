@@ -16,7 +16,7 @@ import asyncio
 import contextlib
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Coroutine, Iterator
 
 import questionary
 import typer
@@ -29,6 +29,7 @@ from sqlalchemy import Engine as SAEngine
 from spero import __version__
 from spero.ai import (
     AIApprover,
+    LLMError,
     NullLLM,
     diagnose_failure,
     forecast_threshold_crossing,
@@ -468,7 +469,7 @@ def ask(
 ) -> None:
     """Ask a natural-language question over the recorded event history."""
     docs = [_format_event(e) for e in _events()]
-    console.print(asyncio.run(nl_query(question, docs, _llm())))
+    console.print(_answer(nl_query(question, docs, _llm())), markup=False)
 
 
 @app.command()
@@ -482,7 +483,7 @@ def diagnose(target: str = typer.Argument(..., help="Target to diagnose.")) -> N
         next((e.detail for e in events if e.kind in ("probe_fail", "conflict")), events[0].detail)
     )
     recent = [_format_event(e) for e in reversed(events[:20])]  # oldest-last
-    console.print(asyncio.run(diagnose_failure(target, detail, recent, _llm())))
+    console.print(_answer(diagnose_failure(target, detail, recent, _llm())), markup=False)
 
 
 @app.command()
@@ -722,6 +723,15 @@ def agent(
 def _investigations(store_engine: SAEngine | None) -> Investigations:
     store = SQLInvestigationStore(store_engine) if store_engine is not None else None
     return Investigations(store, redact=settings.redact_investigations)
+
+
+def _answer(question: Coroutine[object, object, str]) -> str:
+    """The model's answer, or one line on stderr and exit code 1 when it gave none."""
+    try:
+        return asyncio.run(question)
+    except LLMError as exc:
+        typer.echo(f"spero: the model did not answer: {exc}", err=True)
+        raise typer.Exit(1) from None
 
 
 def _llm() -> LLMClient:

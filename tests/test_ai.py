@@ -10,8 +10,17 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
 from spero.ai import (
     AIApprover,
+    AnthropicLLM,
+    LLMError,
     NullLLM,
     detect_flapping,
     diagnose_failure,
@@ -20,7 +29,10 @@ from spero.ai import (
     parse_pct,
 )
 from spero.ai.llm import LLMClient
+from spero.cli import app
+from spero.config import settings
 from spero.core.models import RemediationSpec, TargetPolicy
+from spero.store import Event, init_db, make_engine, session_scope
 
 
 class FakeLLM(LLMClient):
@@ -119,6 +131,64 @@ async def test_ai_approver_fails_closed_on_llm_error() -> None:
     target = TargetPolicy(name="web", probe={"type": "systemd", "params": {"unit": "x.service"}})
     spec = RemediationSpec(type="restart", params={"unit": "x.service"})
     assert await AIApprover(BoomLLM()).approve(target, spec) is False
+
+
+# --- a configured model that does not answer --------------------------------------
+
+
+class RefusedKey(Exception):
+    """Shaped like the SDK's status errors."""
+
+    def __init__(self) -> None:
+        super().__init__("the whole error document")
+        self.status_code = 401
+        self.body = {"type": "error", "error": {"type": "x", "message": "invalid x-api-key"}}
+
+
+def _script_sdk(monkeypatch: pytest.MonkeyPatch, reply: Any) -> None:
+    """Replace the SDK's client by one that gives ``reply``, or raises it."""
+    anthropic = pytest.importorskip("anthropic")
+
+    async def create(**kw: object) -> Any:
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    monkeypatch.setattr(anthropic, "AsyncAnthropic", lambda **kw: client)
+
+
+def _message(text: str, stop: str) -> SimpleNamespace:
+    return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)], stop_reason=stop)
+
+
+async def test_a_model_that_fails_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    _script_sdk(monkeypatch, RefusedKey())
+    with pytest.raises(LLMError, match=r"^RefusedKey \(401\): invalid x-api-key$"):
+        await AnthropicLLM().complete("why?")
+    _script_sdk(monkeypatch, _message("", "refusal"))
+    with pytest.raises(LLMError, match="refusal"):
+        await AnthropicLLM().complete("why?")
+    _script_sdk(monkeypatch, _message("disk full", "end_turn"))
+    assert await AnthropicLLM().complete("why?") == "disk full"
+
+
+@pytest.mark.parametrize("command", [["diagnose", "web"], ["ask", "why?"]])
+def test_commands_report_a_refused_key(
+    command: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    url = f"sqlite:///{tmp_path}/s.db"
+    engine = make_engine(url)
+    init_db(engine)
+    with session_scope(engine) as session:
+        session.add(Event(node="local", kind="probe_fail", target="web", detail="down"))
+    monkeypatch.setattr(settings, "database_url", url)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "bad")
+    _script_sdk(monkeypatch, RefusedKey())
+    result = CliRunner().invoke(app, command)
+    assert result.exit_code == 1
+    assert "invalid x-api-key" in result.output
+    assert "No model configured" not in result.output
 
 
 def test_forecast_already_over_threshold_returns_zero() -> None:
