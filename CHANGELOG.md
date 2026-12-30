@@ -50,7 +50,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Redaction recognizes more secrets: quoted keys as in JSON, keys with a prefix such as
-  `DB_PASSWORD`, passwords in a URL, command line options and Basic credentials.
+  `DB_PASSWORD`, passwords in a URL, command line options, Basic credentials and whole
+  private keys.
 - The `ai` extra needs `anthropic` 2.25 or later.
 
 ### Fixed
