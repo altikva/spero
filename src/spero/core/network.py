@@ -187,8 +187,9 @@ class Network:
 
     async def _round(self) -> bool:
         """Whether a reference point answers. Returns at the first one that does."""
-        answers = [self._spawn(self._one(reference)) for reference in self._references]
-        self._spawn(self._name_silent(answers))
+        asked = self._references
+        answers = [self._spawn(self._one(reference)) for reference in asked]
+        self._spawn(self._name_silent(asked, answers))
         for answer in asyncio.as_completed(answers):
             if await answer:
                 return True
@@ -202,10 +203,14 @@ class Network:
         self._distrust_said = False
         return True
 
-    async def _name_silent(self, answers: list[asyncio.Task[bool]]) -> None:
+    async def _name_silent(
+        self, asked: list[_Reference], answers: list[asyncio.Task[bool]]
+    ) -> None:
         """Say once which reference point is silent while another one answers."""
         got = await asyncio.gather(*answers)
-        for reference, answered in zip(self._references, got, strict=True):
+        if asked is not self._references:  # reloaded meanwhile: their numbers mean others now
+            return
+        for reference, answered in zip(asked, got, strict=True):
             if any(got) and not answered and not reference.silent:
                 reference.silent = True
                 self.note(NETWORK, "error", f"reference point {reference.number} does not answer")

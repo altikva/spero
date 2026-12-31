@@ -277,6 +277,8 @@ class Engine:
         # Targets that cannot be read now, and the open alerts that say only that.
         self._unread: dict[str, _Unread] = {}
         self._unread_alerts: set[str] = set()
+        # Targets whose last failure was put down to the loss of the network.
+        self._held: set[str] = set()
         # Targets this engine has seen stopped, so the stop and the resume are each
         # recorded once even when another process (`spero stop`) flips the store.
         self._stopped: set[str] = set()
@@ -519,6 +521,7 @@ class Engine:
                 self._failures.pop(name, None)
                 self._unready_since.pop(name, None)
                 self._unread.pop(name, None)
+                self._held.discard(name)
                 self._conflicts.discard(name)
                 self._blocked.discard(name)
                 self._crashed.discard(name)
@@ -582,6 +585,7 @@ class Engine:
     async def _supervise_inner(self, target: TargetPolicy) -> TargetOutcome:
         if target.provider == OWNED:
             return await self._supervise_owned(target)
+        self._held.discard(target.name)
         stopped = await self._stopped_outcome(target)
         if stopped is not None:
             return stopped
@@ -623,6 +627,7 @@ class Engine:
             return stopped
 
         if cut:  # one alert tells it for all the targets
+            self._held.add(target.name)
             detail = f"this machine has lost its network ({result.detail})"
             return await self._not_read(node, target, detail, alert=False)
         if result.is_unread:
@@ -679,9 +684,9 @@ class Engine:
             self._record(target.provider, target.name, "info", detail)
         return again, False
 
-    def could_not_read(self, name: str) -> bool:
-        """Whether the last check of a target could not be made."""
-        return name in self._unread
+    def is_due_again(self, name: str) -> bool:
+        """Whether the last failure of a target was held for a loss that is over."""
+        return name in self._held and self.network.lost_since is None
 
     async def _not_read(
         self, node: str, target: TargetPolicy, detail: str, *, alert: bool = True

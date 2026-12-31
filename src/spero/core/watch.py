@@ -55,13 +55,18 @@ async def _tick(
     store_engine: object | None,
     on_outcome: OnOutcome,
 ) -> None:
-    outcome = await engine.supervise(target)
-    if store_engine is not None:
-        await engine.persist(store_engine)
-    if on_outcome is not None:
-        result = on_outcome(outcome)
-        if asyncio.iscoroutine(result):
-            await result
+    while True:
+        outcome = await engine.supervise(target)
+        if store_engine is not None:
+            await engine.persist(store_engine)
+        if on_outcome is not None:
+            result = on_outcome(outcome)
+            if asyncio.iscoroutine(result):
+                await result
+        # The network came back while this check was being alerted on, stored or printed:
+        # its job was still running, so the scheduler could not bring the next one forward.
+        if not engine.is_due_again(target.name):
+            return
 
 
 def build_scheduler(
@@ -121,8 +126,7 @@ def _add_jobs(
 def _check_now(scheduler: AsyncIOScheduler, engine: Engine) -> None:
     """Bring forward the next check of the targets whose failures were held."""
     for target in engine.policy.targets:
-        held = engine.network.concerns(target) and engine.could_not_read(target.name)
-        if held and scheduler.get_job(target.name) is not None:
+        if engine.is_due_again(target.name) and scheduler.get_job(target.name) is not None:
             scheduler.modify_job(target.name, next_run_time=datetime.now(UTC))
 
 

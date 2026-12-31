@@ -410,6 +410,72 @@ async def test_a_reload_while_the_references_are_asked_loses_no_check(
     assert rig.alerts.take() == [("fire", "a")]
 
 
+@pytest.mark.parametrize("slow", ["channel", "outcome"])
+async def test_a_cut_that_ends_while_a_check_is_being_told_delays_no_alert(slow: str) -> None:
+    policy = _policy(["a"])
+    policy.targets[0].probe.interval = 3600
+    rig = Rig(policy)
+    await rig.check()
+    rig.cut()
+
+    async def wait_for_the_end() -> None:
+        while rig.engine.network.lost_since is None:
+            await asyncio.sleep(0.002)
+        rig.down = {"a"}
+        await rig.back()
+
+    class SlowChannel(Recorder):
+        async def fire(self, target: str, detail: str) -> None:
+            await super().fire(target, detail)
+            if target == NETWORK:
+                await wait_for_the_end()
+
+    if slow == "channel":
+        rig.alerts = SlowChannel()
+        rig.engine.outbox.alerter = rig.alerts
+    told = 0
+
+    async def on_outcome(_outcome: object) -> None:
+        nonlocal told
+        told += 1
+        if slow == "outcome" and told == 1:
+            await wait_for_the_end()
+
+    stop = asyncio.Event()
+    task = asyncio.create_task(watch(rig.engine, policy, stop=stop, on_outcome=on_outcome))
+    async with asyncio.timeout(3):
+        while ("fire", "a") not in [(e, t) for e, t, _ in rig.alerts.got]:
+            await asyncio.sleep(0.002)
+        stop.set()
+        await task
+    assert rig.asked.count("a") <= 5
+    assert rig.alerts.take().count(("fire", "a")) == 1
+
+
+@pytest.mark.parametrize("references", [["ref-3", "ref-4"], ["ref-3", "ref-4", "ref-5"]])
+async def test_a_reload_while_the_references_are_asked_blames_none_of_the_new_ones(
+    references: list[str],
+) -> None:
+    rig = Rig(_policy())
+    go = asyncio.Event()
+
+    async def silent() -> bool:
+        await go.wait()
+        return False
+
+    network = rig.engine.network
+    network._references[0].ask = silent
+    network.refresh()
+    await asyncio.sleep(0.002)
+    tasks = set(network._tasks)
+    assert tasks
+    await rig.engine.apply_policy(_policy(references=references))
+    go.set()
+    assert await asyncio.gather(*tasks, return_exceptions=True)
+    assert [t.exception() for t in tasks] == [None] * len(tasks)
+    assert not rig.notes("does not answer")
+
+
 async def test_a_reload_keeps_the_cut_unless_the_references_change() -> None:
     rig = Rig(_policy())
     await rig.check()
