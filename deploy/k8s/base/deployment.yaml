@@ -32,7 +32,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: spero
-          image: ghcr.io/altikva/spero:0.2.0
+          image: ghcr.io/altikva/spero:0.7.0
           # serve supervises AND exposes live /status + /events (events stay in
           # memory; requested stops go to the store set by SPERO_DATABASE_URL below).
           # Observe it from outside with

@@ -28,12 +28,12 @@ root-cause, and policy-gated remediation.
 
 Shipped under [Altikva](https://altikva.com).
 
-> Status: pre-alpha but functional, published on PyPI as `spero` 0.5.0. It
+> Status: pre-alpha but functional, published on PyPI as `spero`. It
 > supervises and heals Linux hosts (local + asyncssh) and Kubernetes (kubectl)
 > through one engine, with an AI layer (prediction, root-cause, natural-language
 > queries, agentic policy-gated remediation), a control plane with live
 > status / metrics / logs, dial-home fleet operation, and pluggable alerting.
-> 265 tests, ruff + mypy clean.
+> Tested on Linux and macOS, ruff + mypy clean.
 
 ## Concepts
 
@@ -741,11 +741,15 @@ turn on:
   and your `context` to the program you name, or to the model with the `claude`
   investigator, which also receives what it reads: object, pod state, events, logs if
   `reads` names them, and the Cloud Run readings you allow. The summary of the report goes
-  to the alert channel.
+  to the alert channel. Logs can hold data about your own customers: before you turn them
+  on, check that you may send that data, your contract with the provider of the model, and
+  the country it goes to.
 - **Agent sessions**: an alert about a session names its machine, its tool, its id and the
   limit it passed, and its name if `show_names` is on.
 - **Session reports**: `spero report` sends the state and the counters of your agent
-  sessions, and the names of their folders, to the address you give it.
+  sessions, and the names of their folders, to the address you give it. It follows programs
+  and is not made to evaluate people. If a machine is used by someone else, such as an
+  employee, tell them about it as your local law requires.
 - **Fleet**: `spero agent` sends its status and its events to the owner you name.
 - **API pages**: `/docs` and `/redoc`, served by `spero serve` and `spero owner`, make
   the browser that opens them load files from third parties (jsDelivr, the FastAPI
