@@ -549,14 +549,13 @@ even with a key for the model. Logs need one more setting: `kubernetes-logs` in
   Google Cloud with `SPERO_AI_PLATFORM=vertex`, with every reading the model asks for. The
   summary of the report, 1,000 characters at most, then goes to the alert channel.
 - **What is masked before it is sent.** Secrets of a known shape, in the failure, the events,
-  the readings and the report: private keys,
-  JSON web tokens, `Authorization` credentials, passwords in a URL, what follows a name such
-  as `password`, `token` or `api_key`, AWS key identifiers, e-mail addresses, and long
-  hexadecimal or base64 strings.
+  the readings and the report: private keys, JSON web tokens, `Authorization` credentials,
+  passwords in a URL, what follows a name such as `password`, `token` or `api_key`, AWS key
+  identifiers, e-mail addresses, and long hexadecimal or base64 strings.
 - **What can get through.** A secret of an unknown shape, such as a password alone in a
   sentence. The target's name, its provider and `context` are never masked, and nothing
   looks for people's names, phone numbers, customer numbers or, outside Cloud Run, IP
-  addresses. `SPERO_REDACT_INVESTIGATIONS=0` turns it off.
+  addresses. `SPERO_REDACT_INVESTIGATIONS=0` turns the masking off.
 - **What the store keeps.** The `investigation` table has the target, the investigator, the
   dates and the whole report, with the lines it quotes as evidence. The readings themselves
   are not stored. With `watch`, the `events` table says when each one started and the
