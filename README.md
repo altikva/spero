@@ -291,6 +291,44 @@ targets:
         unread_exit_code: 3
 ```
 
+### When the machine running Spero loses its network
+
+Every target reached over the network then fails at once, and by default you get one alert
+per target. Name at least two reference points to get a single one:
+
+```yaml
+network:
+  references:            # checked from this machine
+    - {type: command, params: {command: [curl, -sS, -o, /dev/null, https://one.example.com]}}
+    - {type: command, params: {command: [curl, -sS, -o, /dev/null, https://two.example.net]}}
+targets:
+  - name: billing
+    needs_network: true  # the default for the ssh: and k8s: providers only
+    probe: {type: command, params: {command: [/usr/local/bin/check-billing]}}
+```
+
+When such a target fails or cannot be read, the reference points are asked:
+
+- **One of them answers**: the failure is real and each target gets its alert, even if
+  they all fail together. The target is checked a second time just before its alert, in case
+  the network has only just come back;
+- **None answers**: one alert says that this machine has lost its network and names the
+  targets that are not watched. Nothing is counted, remediated or investigated. When a
+  reference point answers again, `watch` and `serve` check these targets at once, and one
+  that still fails gets its alert.
+
+Choose reference points that depend neither on each other nor on what you watch: if they
+are hosted with your targets, an outage there is taken for a cut. Spero refuses a single
+reference point, the same one twice, and the probe of a target.
+
+A mistake here does not hide an outage. Reference points are also asked every 5 minutes
+while all is well, and only count as silent if at least two of them answered in the last 15
+minutes. Otherwise, for example with a wrong command or when Spero starts during a cut,
+failures are reported as usual, and the events say why. `spero run`, which checks once, and
+`spero heal` do not use them.
+
+The alert leaves when the network is back, with the time of the cut: see [Alerting](#alerting).
+
 ### Waiting before acting on a target that is not ready
 
 ```yaml

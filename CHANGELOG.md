@@ -48,6 +48,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `SPERO_AI_PROJECT` and the `vertex` extra. This applies to every AI command.
 - `SPERO_AI_MODEL` sets the model of every AI command and of the investigator. Without it,
   `ask`, `diagnose` and `--ai-approve` keep the model they had.
+- **One alert when the machine running Spero loses its network**, instead of one per target.
+  The policy names at least two reference points under `network`, and `needs_network` says
+  which targets are reached over the network. While no reference point answers, the failures
+  of these targets are held: not counted, not remediated. One that answers is enough for
+  every failure to be reported as usual, and so is any doubt about the reference points.
+  Without `network` nothing changes.
 
 ### Changed
 

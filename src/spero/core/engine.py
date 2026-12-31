@@ -31,6 +31,9 @@ A check that could not be made says nothing about the target. It is told once, i
 failure, and leads to no remediation and no investigation. An alert already open
 stays open.
 
+When the policy names reference points (``network``), the failure of a target reached
+over the network is held while none of them answers: see ``spero.core.network``.
+
 An ``owned`` target is not probed. Spero is the parent of its process (see
 ``spero.providers.owned``), and each check brings that process in line with what
 is wanted: a crash is restarted at once under the breaker, a clean exit is left
@@ -63,11 +66,12 @@ from spero.alerting.outbox import Outbox
 from spero.core.breaker import BreakerState, BreakerStore, MemoryBreakerStore
 from spero.core.investigate import Investigations, iso, new_id
 from spero.core.models import Autonomy, Policy, RemediationSpec, TargetPolicy
+from spero.core.network import Network
 from spero.core.sessions import duration
 from spero.core.stop import MemoryStopStore, StopState, StopStore
 from spero.investigators import Incident, IncidentEvent, Report, ReportStatus
 from spero.probes import build_probe
-from spero.probes.base import NOT_READY
+from spero.probes.base import NOT_READY, Probe, ProbeResult
 from spero.probes.owned import OwnedProcessProbe
 from spero.providers.base import Provider
 from spero.providers.host import make_provider
@@ -233,6 +237,13 @@ class Engine:
             self.alerter,
             clock=clock,
             note=lambda name, kind, detail: self._record(self._node(name), name, kind, detail),
+        )
+        self.network = Network(
+            policy,
+            provider=lambda: self.provider_factory("local"),
+            outbox=self.outbox,
+            clock=clock,
+            note=lambda name, kind, detail: self._record("local", name, kind, detail),
         )
         # False for a single cycle, which cannot wait out a delay.
         self.delay_unready = delay_unready
@@ -528,6 +539,7 @@ class Engine:
             self._stopped -= set(change.removed)
             self._retired = (self._retired | set(change.removed)) - set(new)
             self.policy = policy
+            await self.network.reload(policy)
             self._record("spero", "policy", "info", f"policy reloaded: {change.summary()}")
             return change
 
@@ -577,6 +589,10 @@ class Engine:
         probe = build_probe(target.probe)
         node = target.provider
         result = await probe.check(provider)
+        cut = False
+        # A single cycle cannot know whether the reference points used to answer.
+        if self.delay_unready and self.network.concerns(target):
+            result, cut = await self._consider_network(target, probe, provider, result)
         if target.name in self._retired:  # removed by a reload while this probe ran
             return TargetOutcome(target.name, result.healthy, result.detail, 0)
 
@@ -599,6 +615,9 @@ class Engine:
         if stopped is not None:
             return stopped
 
+        if cut:  # one alert tells it for all the targets
+            detail = f"this machine has lost its network ({result.detail})"
+            return await self._not_read(node, target, detail, alert=False)
         if result.is_unread:
             return await self._not_read(node, target, result.detail)
         self._read_again(node, target.name)
@@ -637,7 +656,29 @@ class Engine:
         action = await self._select_and_act(node, target, provider, n, fault)
         return TargetOutcome(target.name, False, result.detail, n, action)
 
-    async def _not_read(self, node: str, target: TargetPolicy, detail: str) -> TargetOutcome:
+    async def _consider_network(
+        self, target: TargetPolicy, probe: Probe, provider: Provider, result: ProbeResult
+    ) -> tuple[ProbeResult, bool]:
+        """The reading to go by, and whether it only means that the network is lost."""
+        self.network.refresh()
+        # Not ready, or held by another process: that was read, so the network works.
+        answered = result.state == NOT_READY or not (result.remediable or result.is_unread)
+        if result.healthy or answered:
+            return result, False
+        if await self.network.is_lost():
+            return result, True
+        if target.name in self._open_alerts:
+            return result, False
+        # The network may have come back since the reading: look again before alerting.
+        again = await probe.check(provider)
+        if again.healthy:
+            detail = f"failed once, then answered at once: {result.detail}"
+            self._record(target.provider, target.name, "info", detail)
+        return again, False
+
+    async def _not_read(
+        self, node: str, target: TargetPolicy, detail: str, *, alert: bool = True
+    ) -> TargetOutcome:
         """A check that could not be made: say it once, count nothing, run nothing."""
         name = target.name
         unread = self._unread.setdefault(name, _Unread(self.clock()))
@@ -651,7 +692,7 @@ class Engine:
                 ActionStatus.withheld,
                 "nothing is remediated while the target cannot be read",
             )
-        if name not in self._open_alerts:
+        if alert and name not in self._open_alerts:
             self._open_alerts.add(name)
             self._unread_alerts.add(name)
             await self.outbox.fire(name, detail, unread=True)
