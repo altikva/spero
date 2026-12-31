@@ -53,11 +53,11 @@ kubectl kustomize deploy/k8s/overlays/acting
 ## Image
 
 No image is published yet. Build and push it before applying, then point the
-Deployment at your registry (the manifests reference `ghcr.io/altikva/spero:0.2.0`):
+Deployment at your registry (the manifests reference `ghcr.io/altikva/spero:0.7.0`):
 
 ```
-docker build -t ghcr.io/altikva/spero:0.2.0 .
-docker push ghcr.io/altikva/spero:0.2.0
+docker build -t ghcr.io/altikva/spero:0.7.0 .
+docker push ghcr.io/altikva/spero:0.7.0
 ```
 
 The image carries the spero package plus a pinned `kubectl` binary, because the

@@ -40,7 +40,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Built-in investigator**: the `claude` type. Claude chooses among read-only readings
   of the supervised Kubernetes object, its pods and their events, and writes the report,
   which says how many tokens it took. Pod logs are read only when the target names them in
-  `investigate.reads`.
+  `investigate.reads`. Not tried yet with the real model, only against a stand-in for it.
 - **Cloud Run readings** for the built-in investigator: `investigate.cloud_run` names a
   service and which of its logs, metrics and revisions may be read. `log_view` reads the
   logs through one log view, so that IAM can open one service's logs only. New `gcp` extra.
