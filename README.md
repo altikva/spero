@@ -538,21 +538,24 @@ that the model is offered there.
 
 ### What an investigation sends and keeps
 
-Investigations are off by default. Without `investigate` on a target, none starts and
-nothing is sent, even with a key for the model.
+Investigations are off by default. What turns them on is an `investigate` block on a target,
+naming one of the `investigators` of the policy. Without it none starts and nothing is sent,
+even with a key for the model. Logs need one more setting: `kubernetes-logs` in
+`investigate.reads`, or `logs` in `cloud_run.reads`.
 
 - **What leaves, and to whom.** The investigator you name gets the incident: the target's
   name, its provider and probe type, the failure, the last 20 events and your `context`.
   `command` hands it to your program on this machine. `claude` sends it to Anthropic, or to
   Google Cloud with `SPERO_AI_PLATFORM=vertex`, with every reading the model asks for. The
   summary of the report, 1,000 characters at most, then goes to the alert channel.
-- **What is masked.** In the failure, the events, the readings and the report: private keys,
+- **What is masked before it is sent.** Secrets of a known shape, in the failure, the events,
+  the readings and the report: private keys,
   JSON web tokens, `Authorization` credentials, passwords in a URL, what follows a name such
   as `password`, `token` or `api_key`, AWS key identifiers, e-mail addresses, and long
   hexadecimal or base64 strings.
-- **What may not be.** The target's name, its provider and `context` are never masked. The
-  masking goes by shape, so it misses a secret that looks like an ordinary word, and it does
-  not look for people's names, phone numbers, customer numbers or, outside Cloud Run, IP
+- **What can get through.** A secret of an unknown shape, such as a password alone in a
+  sentence. The target's name, its provider and `context` are never masked, and nothing
+  looks for people's names, phone numbers, customer numbers or, outside Cloud Run, IP
   addresses. `SPERO_REDACT_INVESTIGATIONS=0` turns it off.
 - **What the store keeps.** The `investigation` table has the target, the investigator, the
   dates and the whole report, with the lines it quotes as evidence. The readings themselves
@@ -717,8 +720,10 @@ It sends states, dates and counters, and the name of the folder a session works 
 
 ### What the sessions send and keep
 
-Sessions are off by default. `spero serve` takes no report without a `sessions` block and a
-token, and a machine sends nothing until you run `spero report` on it.
+Sessions are off by default. What turns them on is a `sessions` block in the policy of
+`spero serve`, a token made with `spero token add`, and `spero report` running on the
+machine. Without the first two `serve` takes no report, and without the third the machine
+sends nothing.
 
 - **What leaves, and to whom.** `spero report` sends to the `spero serve` you name, and to
   nobody else, for each session: its identifier, its tool, its state, since when and
