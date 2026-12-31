@@ -59,6 +59,7 @@ from enum import StrEnum
 from sqlalchemy import Engine as SAEngine
 
 from spero.alerting.base import Alerter, NullAlerter
+from spero.alerting.outbox import Outbox
 from spero.core.breaker import BreakerState, BreakerStore, MemoryBreakerStore
 from spero.core.investigate import Investigations, iso, new_id
 from spero.core.models import Autonomy, Policy, RemediationSpec, TargetPolicy
@@ -227,6 +228,12 @@ class Engine:
         self.breaker_store: BreakerStore = breaker_store or MemoryBreakerStore()
         self.stop_store: StopStore = stop_store or MemoryStopStore()
         self.clock = clock
+        # Every alert goes through it, so that one the channel refuses is not lost.
+        self.outbox = Outbox(
+            self.alerter,
+            clock=clock,
+            note=lambda name, kind, detail: self._record(self._node(name), name, kind, detail),
+        )
         # False for a single cycle, which cannot wait out a delay.
         self.delay_unready = delay_unready
         # Given by `spero watch` only: without it no owned process is started.
@@ -341,14 +348,10 @@ class Engine:
     async def _fire(self, name: str, detail: str) -> None:
         """Send an alert, then ask for the cause if the target wants it.
 
-        In that order: whatever the investigator does, the alert is already out. A
+        In that order: whatever the investigator does, the alert has been tried. A
         channel that fails does not cancel the investigation.
         """
-        try:
-            await self.alerter.fire(name, detail)
-        except Exception:
-            self._investigate(name, detail)
-            raise
+        await self.outbox.fire(name, detail)
         self._investigate(name, detail)
 
     def _close_alert(self, name: str) -> None:
@@ -449,10 +452,7 @@ class Engine:
         self._record(self._node(name), name, "stop", f"stopped on request{why}")
         if name in self._open_alerts:
             self._close_alert(name)
-            try:
-                await self.alerter.resolve(name, "stopped on request")
-            except Exception as exc:  # a failing alert channel must not block a stop
-                self._record(self._node(name), name, "error", f"resolve failed: {exc}")
+            await self.outbox.resolve(name, "stopped on request")
 
     def _leave_stop(self, name: str) -> None:
         if name in self._stopped:
@@ -515,10 +515,7 @@ class Engine:
                 self._frozen_reported.discard(name)
                 if name in self._open_alerts:
                     self._close_alert(name)
-                    try:
-                        await self.alerter.resolve(name, "removed from policy")
-                    except Exception as exc:  # a failing alert channel must not block a reload
-                        self._record(old[name].provider, name, "error", f"resolve failed: {exc}")
+                    await self.outbox.resolve(name, "removed from policy")
             for name in change.changed:
                 self._blocked.discard(name)
                 self._failures.pop(name, None)
@@ -594,7 +591,7 @@ class Engine:
                 self._close_alert(target.name)
                 if not only_unread:
                     self._record(node, target.name, "info", f"recovered: {result.detail}")
-                await self.alerter.resolve(target.name, result.detail)
+                await self.outbox.resolve(target.name, result.detail)
             return TargetOutcome(target.name, True, result.detail, 0)
 
         # Stopped while the probe ran: the failure is the requested stop, not a crash.
@@ -657,7 +654,7 @@ class Engine:
         if name not in self._open_alerts:
             self._open_alerts.add(name)
             self._unread_alerts.add(name)
-            await self.alerter.unread(name, detail)
+            await self.outbox.fire(name, detail, unread=True)
         failures = self._failures.get(name, 0)
         return TargetOutcome(name, False, detail, failures, action, unread=True, repeated=not new)
 
@@ -937,11 +934,7 @@ class Engine:
 
     async def _send(self, name: str, alerts: list[str]) -> None:
         for detail in alerts:
-            try:
-                await self._fire(name, detail)
-            except Exception as exc:  # a failing alert channel must not block supervision
-                # The message may quote the channel's URL, which is a secret.
-                self._record(OWNED, name, "error", f"alert failed: {type(exc).__name__}")
+            await self._fire(name, detail)
 
     async def _owned_exited(
         self, name: str, program: str, child: Child | None, alerts: list[str]
@@ -976,10 +969,7 @@ class Engine:
             if name in self._open_alerts:
                 self._close_alert(name)
                 self._record(OWNED, name, "info", f"recovered: {detail}")
-                try:
-                    await self.alerter.resolve(name, detail)
-                except Exception as exc:  # a failing alert channel must not block supervision
-                    self._record(OWNED, name, "error", f"resolve failed: {type(exc).__name__}")
+                await self.outbox.resolve(name, detail)
         await self._send(name, alerts)
         return TargetOutcome(name, True, detail, self._failures.get(name, 0))
 
