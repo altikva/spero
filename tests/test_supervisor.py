@@ -40,6 +40,7 @@ def test_status_pending_before_first_probe() -> None:
         "healthy": None,
         "stopped": False,
         "supervised": True,
+        "unread": False,
         "failures": 0,
         "detail": "",
         "action": None,

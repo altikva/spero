@@ -22,8 +22,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import ClassVar
 
-from spero.probes.base import Probe, ProbeResult
+from spero.probes.base import Probe, ProbeResult, not_run
 from spero.providers.base import Provider
+from spero.providers.command import NOT_FOUND_RC
+
+_PG_NO_ATTEMPT_RC = 3  # pg_isready was given parameters it cannot use
 
 
 class HttpProbe(Probe):
@@ -58,6 +61,8 @@ class HttpProbe(Probe):
         cmd += ["--", self.url]
         r = await provider.run(cmd, timeout=self.max_time + 5)
         code = r.stdout.strip()
+        if not_run(r):  # curl gives up by itself before that
+            return ProbeResult.unread(f"could not run curl: {r.stderr.strip()}")
         healthy = r.ok and code == str(self.expect_status)
         return ProbeResult(healthy, f"{self.url} -> {code or r.stderr.strip() or 'no response'}")
 
@@ -67,21 +72,38 @@ class CommandProbe(Probe):
 
     The universal escape hatch: pg_isready, redis-cli ping, a SQL one-liner, a CLI
     health subcommand -- anything that returns 0 when the service is well.
+
+    ``unread_exit_code`` is the code with which the command says that it could not
+    read the service, for example because its own access was refused. Without it, any
+    code but 0 is a failure of the service.
     """
 
     type: ClassVar[str] = "command"
 
     def __init__(
-        self, command: str | Sequence[str], expect_contains: str | None = None, timeout: int = 15
+        self,
+        command: str | Sequence[str],
+        expect_contains: str | None = None,
+        timeout: int = 15,
+        unread_exit_code: int | None = None,
     ) -> None:
         self.command = command
         self.expect_contains = expect_contains
         self.timeout = int(timeout)
+        if unread_exit_code is not None and (
+            isinstance(unread_exit_code, bool)
+            or not isinstance(unread_exit_code, int)
+            or not 1 <= unread_exit_code <= 255
+        ):
+            raise ValueError(f"unread_exit_code must be 1 to 255, got {unread_exit_code!r}")
+        self.unread_exit_code = unread_exit_code
 
     async def check(self, provider: Provider) -> ProbeResult:
         r = await provider.run(self.command, timeout=self.timeout)
         healthy = r.ok and (self.expect_contains is None or self.expect_contains in r.stdout)
         detail = (r.stdout.strip() or r.stderr.strip() or f"rc={r.returncode}")[:200]
+        if self.unread_exit_code is not None and r.returncode == self.unread_exit_code:
+            return ProbeResult.unread(detail)
         return ProbeResult(healthy, detail)
 
 
@@ -107,7 +129,10 @@ class PostgresProbe(Probe):
         if self.dbname:
             cmd += ["-d", self.dbname]
         r = await provider.run(cmd, timeout=self.timeout + 5)
-        return ProbeResult(r.ok, r.stdout.strip() or r.stderr.strip() or f"rc={r.returncode}")
+        detail = r.stdout.strip() or r.stderr.strip() or f"rc={r.returncode}"
+        if not_run(r) or r.returncode == _PG_NO_ATTEMPT_RC:
+            return ProbeResult.unread(detail)
+        return ProbeResult(r.ok, detail)
 
 
 class KafkaProbe(Probe):
@@ -126,7 +151,10 @@ class KafkaProbe(Probe):
         r = await provider.run(
             [self.cli, "--bootstrap-server", self.bootstrap], timeout=self.timeout + 5
         )
-        return ProbeResult(r.ok, f"{self.bootstrap}: {'reachable' if r.ok else r.stderr.strip()}")
+        detail = f"{self.bootstrap}: {'reachable' if r.ok else r.stderr.strip()}"
+        if r.returncode == NOT_FOUND_RC:  # it has no limit of its own: a hang is a failure
+            return ProbeResult.unread(detail)
+        return ProbeResult(r.ok, detail)
 
 
 class TrinoProbe(HttpProbe):

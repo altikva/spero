@@ -26,7 +26,10 @@ remediated or alerted on until it is started again.
 
 A target that reads as not ready can be given a delay (``unready_grace_s``): until
 it has stayed so for that long, readings are recorded and nothing else happens.
-A failed reading is not delayed.
+
+A check that could not be made says nothing about the target. It is told once, is no
+failure, and leads to no remediation and no investigation. An alert already open
+stays open.
 
 An ``owned`` target is not probed. Spero is the parent of its process (see
 ``spero.providers.owned``), and each check brings that process in line with what
@@ -45,11 +48,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import threading
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 from sqlalchemy import Engine as SAEngine
@@ -58,6 +62,7 @@ from spero.alerting.base import Alerter, NullAlerter
 from spero.core.breaker import BreakerState, BreakerStore, MemoryBreakerStore
 from spero.core.investigate import Investigations, iso, new_id
 from spero.core.models import Autonomy, Policy, RemediationSpec, TargetPolicy
+from spero.core.sessions import duration
 from spero.core.stop import MemoryStopStore, StopState, StopStore
 from spero.investigators import Incident, IncidentEvent, Report, ReportStatus
 from spero.probes import build_probe
@@ -85,6 +90,8 @@ MAX_EVENTS = 10_000
 LAST_WRITE_S = 2.0
 # How many events of a target are handed to its investigator.
 INCIDENT_EVENTS = 20
+# How many different reasons are told while a target cannot be read.
+MAX_UNREAD_REASONS = 10
 
 
 class _GivenUp(Exception):
@@ -157,6 +164,29 @@ class TargetOutcome:
     # An owned target seen by an engine that does not supervise such targets:
     # ``healthy`` only means "not failing" here too.
     unsupervised: bool = False
+    # The check could not be made: ``healthy`` is false and only means "not known".
+    unread: bool = False
+    # An unread target whose reason has already been given.
+    repeated: bool = False
+
+
+@dataclass(slots=True)
+class _Unread:
+    """A target that cannot be read, from the first refused check to the next answer."""
+
+    since: float
+    reasons: set[str] = field(default_factory=set)
+
+    def is_new(self, detail: str) -> bool:
+        """Whether this reason is still to be told.
+
+        Digits are left out: a port or a date would make every message a new one.
+        """
+        reason = re.sub(r"\d+", "0", detail)
+        if reason in self.reasons or len(self.reasons) >= MAX_UNREAD_REASONS:
+            return False
+        self.reasons.add(reason)
+        return True
 
 
 @dataclass(slots=True, frozen=True)
@@ -226,6 +256,9 @@ class Engine:
         # Targets whose last failure was not remediable (a port held by another
         # process). Entering that state alerts even over an alert already open.
         self._conflicts: set[str] = set()
+        # Targets that cannot be read now, and the open alerts that say only that.
+        self._unread: dict[str, _Unread] = {}
+        self._unread_alerts: set[str] = set()
         # Targets this engine has seen stopped, so the stop and the resume are each
         # recorded once even when another process (`spero stop`) flips the store.
         self._stopped: set[str] = set()
@@ -320,6 +353,7 @@ class Engine:
 
     def _close_alert(self, name: str) -> None:
         self._open_alerts.discard(name)
+        self._unread_alerts.discard(name)
         self._investigated.discard(name)
         if self.investigations is not None:
             self.investigations.drop_queued(name)
@@ -408,6 +442,7 @@ class Engine:
         self._unsaved_exits.pop(name, None)
         self._failures.pop(name, None)
         self._unready_since.pop(name, None)
+        self._unread.pop(name, None)
         self._conflicts.discard(name)
         self._blocked.discard(name)
         why = f": {state.reason}" if state.reason else ""
@@ -472,6 +507,7 @@ class Engine:
                 self._history.pop(name, None)
                 self._failures.pop(name, None)
                 self._unready_since.pop(name, None)
+                self._unread.pop(name, None)
                 self._conflicts.discard(name)
                 self._blocked.discard(name)
                 self._crashed.discard(name)
@@ -487,6 +523,7 @@ class Engine:
                 self._blocked.discard(name)
                 self._failures.pop(name, None)
                 self._unready_since.pop(name, None)
+                self._unread.pop(name, None)
                 if new[name].provider != OWNED:
                     self._crashed.discard(name)
                     self._exit_alerted.discard(name)
@@ -551,9 +588,12 @@ class Engine:
             self._unready_since.pop(target.name, None)
             self._conflicts.discard(target.name)
             self._blocked.discard(target.name)
+            self._read_again(node, target.name)
             if target.name in self._open_alerts:
+                only_unread = target.name in self._unread_alerts
                 self._close_alert(target.name)
-                self._record(node, target.name, "info", f"recovered: {result.detail}")
+                if not only_unread:
+                    self._record(node, target.name, "info", f"recovered: {result.detail}")
                 await self.alerter.resolve(target.name, result.detail)
             return TargetOutcome(target.name, True, result.detail, 0)
 
@@ -561,6 +601,10 @@ class Engine:
         stopped = await self._stopped_outcome(target)
         if stopped is not None:
             return stopped
+
+        if result.is_unread:
+            return await self._not_read(node, target, result.detail)
+        self._read_again(node, target.name)
 
         grace = target.unready_grace_s
         if grace is None:
@@ -588,12 +632,40 @@ class Engine:
         fault = await self._breaker_fault(target)
         if fault is not None and target.name not in self._blocked:
             await self._block(node, target.name, f"{result.detail}; {fault}")
-        elif target.name not in self._open_alerts:
+        elif target.name not in self._open_alerts or target.name in self._unread_alerts:
             self._open_alerts.add(target.name)
+            self._unread_alerts.discard(target.name)
             await self._fire(target.name, result.detail)
 
         action = await self._select_and_act(node, target, provider, n, fault)
         return TargetOutcome(target.name, False, result.detail, n, action)
+
+    async def _not_read(self, node: str, target: TargetPolicy, detail: str) -> TargetOutcome:
+        """A check that could not be made: say it once, count nothing, run nothing."""
+        name = target.name
+        unread = self._unread.setdefault(name, _Unread(self.clock()))
+        new = unread.is_new(detail)
+        if new:
+            self._record(node, name, "unread", f"could not be read: {detail}")
+        action = None
+        if target.remediations:
+            action = ActionOutcome(
+                target.remediations[0].type,
+                ActionStatus.withheld,
+                "nothing is remediated while the target cannot be read",
+            )
+        if name not in self._open_alerts:
+            self._open_alerts.add(name)
+            self._unread_alerts.add(name)
+            await self.alerter.unread(name, detail)
+        failures = self._failures.get(name, 0)
+        return TargetOutcome(name, False, detail, failures, action, unread=True, repeated=not new)
+
+    def _read_again(self, node: str, name: str) -> None:
+        unread = self._unread.pop(name, None)
+        if unread is not None:
+            lasted = duration(self.clock() - unread.since)
+            self._record(node, name, "info", f"read again, after {lasted} without an answer")
 
     async def _breaker_fault(self, target: TargetPolicy) -> str | None:
         """Why the breaker of ``target`` cannot be relied on, or None.
@@ -622,6 +694,7 @@ class Engine:
             return
         self._blocked.add(name)
         self._open_alerts.add(name)
+        self._unread_alerts.discard(name)
         self._record(node, name, "breaker", f"withheld: {detail}")
         await self._fire(name, detail)
 
@@ -658,6 +731,7 @@ class Engine:
         self._record(node, target.name, "conflict", detail)
         if target.name not in self._open_alerts or target.name not in self._conflicts:
             self._open_alerts.add(target.name)
+            self._unread_alerts.discard(target.name)
             await self._fire(target.name, detail)
         self._conflicts.add(target.name)
         action = None

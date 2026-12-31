@@ -32,6 +32,9 @@ class SlackAlerter(Alerter):
     async def fire(self, target: str, detail: str) -> bool:
         return await self._post(f":rotating_light: *{target}* is unhealthy: {detail}")
 
+    async def unread(self, target: str, detail: str) -> bool:
+        return await self._post(f":grey_question: *{target}* could not be read: {detail}")
+
     async def resolve(self, target: str, detail: str) -> bool:
         return await self._post(f":white_check_mark: *{target}* recovered: {detail}")
 

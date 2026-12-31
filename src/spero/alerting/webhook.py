@@ -32,6 +32,12 @@ class WebhookAlerter(Alerter):
     async def fire(self, target: str, detail: str) -> bool:
         return await self._post({"event": "fire", "target": target, "detail": detail})
 
+    async def unread(self, target: str, detail: str) -> bool:
+        # Still a "fire": a receiver that knows no other event keeps being told.
+        return await self._post(
+            {"event": "fire", "target": target, "detail": detail, "unread": True}
+        )
+
     async def resolve(self, target: str, detail: str) -> bool:
         return await self._post({"event": "resolve", "target": target, "detail": detail})
 

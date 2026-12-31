@@ -47,10 +47,11 @@ COLUMNS = ("Target", "Provider", "Probe", "Health", "Fails", "Action", "Detail")
 
 
 def event_style(kind: str) -> str:
-    """rich color for an event kind (probe_fail/conflict/remediation/error/info)."""
+    """rich color for an event kind (probe_fail/conflict/unread/remediation/error/info)."""
     return {
         "probe_fail": "red",
         "conflict": "magenta",
+        "unread": "yellow",
         "remediation": "yellow",
         "error": "red",
         "info": "green",

@@ -412,6 +412,13 @@ def _log_outcome(outcome: TargetOutcome) -> None:
     if outcome.healthy and action and action.remediation == "start":
         console.print(f"[dim]{when}[/] [green]{outcome.target} ok[/]: {action.detail}")
         return
+    if outcome.unread:
+        if not outcome.repeated:
+            console.print(
+                f"[dim]{when}[/] [yellow]{outcome.target} could not be read[/]: "
+                f"{escape(outcome.detail)}"
+            )
+        return
     if not outcome.healthy:
         suffix = ""
         if action:
@@ -490,7 +497,10 @@ def diagnose(target: str = typer.Argument(..., help="Target to diagnose.")) -> N
         console.print(f"[dim]no recorded events for {target}[/]")
         return
     detail = _redact(
-        next((e.detail for e in events if e.kind in ("probe_fail", "conflict")), events[0].detail)
+        next(
+            (e.detail for e in events if e.kind in ("probe_fail", "conflict", "unread")),
+            events[0].detail,
+        )
     )
     recent = [_format_event(e) for e in reversed(events[:20])]  # oldest-last
     console.print(_answer(diagnose_failure(target, detail, recent, _llm())), markup=False)
@@ -536,7 +546,11 @@ async def _investigate_once(
     else:
         try:
             result = await build_probe(tp.probe).check(make_provider(tp.provider))
-            detail = result.detail if not result.healthy else f"healthy now: {result.detail}"
+            detail = result.detail
+            if result.healthy:
+                detail = f"healthy now: {detail}"
+            elif result.is_unread:
+                detail = f"could not be read: {detail}"
         except Exception as exc:
             detail = f"probe error: {exc}"
     incident = Engine(p).incident(tp, detail)
@@ -768,6 +782,12 @@ async def _heal_target(tp: TargetPolicy, *, assume_yes: bool) -> None:
     if result.healthy:
         console.print(f"[green]{tp.name} is healthy[/]: {result.detail}")
         return
+    if result.is_unread:
+        console.print(
+            f"[yellow]{tp.name} could not be read[/], nothing is remediated: "
+            f"{escape(result.detail)}"
+        )
+        raise typer.Exit(1)
     console.print(f"[red]{tp.name} is unhealthy[/]: {result.detail}")
     for spec in tp.remediations:
         if not await _approve(tp, spec, assume_yes=assume_yes):
@@ -959,6 +979,8 @@ def _render_outcomes(outcomes: list[TargetOutcome]) -> None:
             health = "[yellow]stopped[/]"
         elif o.unsupervised:
             health = "[dim]not supervised[/]"
+        elif o.unread:
+            health = "[yellow]not read[/]"
         else:
             health = "[green]ok[/]" if o.healthy else "[red]down[/]"
         if o.action is None:

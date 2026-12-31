@@ -34,8 +34,7 @@ class ProcessProbe(Probe):
     ``pgrep`` exits 1 when nothing matched. Any other failure (missing binary,
     process list refused, timeout, lost connection) means the processes could not
     be listed, which is not the same as "not running": the target is reported as
-    failing but not remediable, since a respawn could start a second copy of a
-    process that is alive.
+    not read, and a respawn cannot start a second copy of a process that is alive.
     """
 
     type: ClassVar[str] = "process"
@@ -56,16 +55,15 @@ class ProcessProbe(Probe):
         if r.returncode == _PGREP_NO_MATCH_RC:
             return ProbeResult(False, f"no process matching {self.pattern!r}")
         reason = r.stderr.strip() or f"rc={r.returncode}"
-        return ProbeResult(
-            False,
-            f"could not list processes with pgrep: {reason}",
-            state="unknown",
-            remediable=False,
-        )
+        return ProbeResult.unread(f"could not list processes with pgrep: {reason}")
 
 
 class SystemdProbe(Probe):
-    """Healthy iff ``systemctl is-active`` reports active."""
+    """Healthy iff ``systemctl is-active`` reports active.
+
+    It prints the state of the unit whatever that is. Nothing printed means that
+    systemd was not reached.
+    """
 
     type: ClassVar[str] = "systemd"
 
@@ -74,8 +72,11 @@ class SystemdProbe(Probe):
 
     async def check(self, provider: Provider) -> ProbeResult:
         r = await provider.run(["systemctl", "is-active", self.unit], timeout=15)
-        state = r.stdout.strip() or r.stderr.strip()
-        return ProbeResult(r.ok, f"{self.unit} is {state or 'unknown'}")
+        state = r.stdout.strip()
+        if not r.ok and not state:
+            reason = r.stderr.strip() or f"rc={r.returncode}"
+            return ProbeResult.unread(f"could not read {self.unit} with systemctl: {reason}")
+        return ProbeResult(r.ok, f"{self.unit} is {state or 'active'}")
 
 
 class PortProbe(Probe):
@@ -141,10 +142,8 @@ class PortProbe(Probe):
             if r.returncode == NOT_FOUND_RC:
                 continue
             if not r.ok:
-                return ProbeResult(
-                    False,
-                    f"could not query listening sockets with {tool.name}: {r.stderr.strip()}",
-                    state="unknown",
+                return ProbeResult.unread(
+                    f"could not query listening sockets with {tool.name}: {r.stderr.strip()}"
                 )
             self._tool = tool
             if tool.listening_on(r.stdout, self.port, self.host):
@@ -152,10 +151,8 @@ class PortProbe(Probe):
             return ProbeResult(False, f"nothing listening on port {self.port}", state="free")
         self._tool = None
         names = " or ".join(t.name for t in _SOCKET_TOOLS)
-        return ProbeResult(
-            False,
-            f"cannot query listening sockets: {names} not found on the target",
-            state="unknown",
+        return ProbeResult.unread(
+            f"cannot query listening sockets: {names} not found on the target"
         )
 
     async def _check_holder(self, provider: Provider) -> ProbeResult:
@@ -228,10 +225,10 @@ class DiskProbe(Probe):
     async def check(self, provider: Provider) -> ProbeResult:
         r = await provider.run(["df", "-P", self.path], timeout=15)
         if not r.ok:
-            return ProbeResult(False, f"df failed for {self.path}: {r.stderr.strip()}")
+            return ProbeResult.unread(f"df failed for {self.path}: {r.stderr.strip()}")
         used = _parse_df_use_pct(r.stdout)
         if used is None:
-            return ProbeResult(False, f"could not parse df output for {self.path}")
+            return ProbeResult.unread(f"could not parse df output for {self.path}")
         healthy = used <= self.threshold_pct
         return ProbeResult(healthy, f"{self.path} at {used}% (threshold {self.threshold_pct}%)")
 

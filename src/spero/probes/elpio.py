@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 from typing import ClassVar
 
-from spero.probes.base import Probe, ProbeResult
+from spero.probes.base import Probe, ProbeResult, kubectl_failed
 from spero.providers.base import Provider
 
 
@@ -62,11 +62,11 @@ class ElpioServiceProbe(Probe):
             ["get", "elpioservice.elpio.io", self.name, "-o", "json"], timeout=30
         )
         if not r.ok:
-            return ProbeResult(False, f"kubectl get elpioservice failed: {r.stderr.strip()}")
+            return kubectl_failed("get elpioservice", r)
         try:
             status = json.loads(r.stdout).get("status", {})
         except json.JSONDecodeError as exc:
-            return ProbeResult(False, f"could not parse kubectl json: {exc}")
+            return ProbeResult.unread(f"could not parse kubectl json: {exc}")
 
         ready, reason = _ready(status)
         if not ready:
@@ -97,11 +97,11 @@ class ElpioFunctionProbe(Probe):
             ["get", "elpiofunction.elpio.io", self.name, "-o", "json"], timeout=30
         )
         if not r.ok:
-            return ProbeResult(False, f"kubectl get elpiofunction failed: {r.stderr.strip()}")
+            return kubectl_failed("get elpiofunction", r)
         try:
             status = json.loads(r.stdout).get("status", {})
         except json.JSONDecodeError as exc:
-            return ProbeResult(False, f"could not parse kubectl json: {exc}")
+            return ProbeResult.unread(f"could not parse kubectl json: {exc}")
 
         ready, reason = _ready(status)
         if not ready:
@@ -134,11 +134,11 @@ class ElpioTaskProbe(Probe):
     async def check(self, provider: Provider) -> ProbeResult:
         r = await provider.run(["get", "elpiotask.elpio.io", self.name, "-o", "json"], timeout=30)
         if not r.ok:
-            return ProbeResult(False, f"kubectl get elpiotask failed: {r.stderr.strip()}")
+            return kubectl_failed("get elpiotask", r)
         try:
             status = json.loads(r.stdout).get("status", {})
         except json.JSONDecodeError as exc:
-            return ProbeResult(False, f"could not parse kubectl json: {exc}")
+            return ProbeResult.unread(f"could not parse kubectl json: {exc}")
 
         ready, reason = _ready(status)
         if not ready:
