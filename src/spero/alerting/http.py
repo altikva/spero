@@ -42,5 +42,7 @@ async def post(url: str, payload: dict[str, object], timeout: float) -> Delivery
         return Delivery(None, type(exc).__name__)
     if 200 <= status < 300:
         return Delivery(True)
-    # A redirection is not followed. The receiver may have read the message first.
-    return Delivery(None if 300 <= status < 400 else False, f"HTTP {status}")
+    # A redirection is not followed, and the receiver may have read the message first. So
+    # may the one behind a relay that got no good answer from it.
+    unknown = 300 <= status < 400 or status in (502, 504)
+    return Delivery(None if unknown else False, f"HTTP {status}")

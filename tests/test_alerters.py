@@ -70,7 +70,17 @@ async def test_webhook_fire_posts_expected_payload(monkeypatch) -> None:
 
 @pytest.mark.parametrize("make", [WebhookAlerter, SlackAlerter])
 @pytest.mark.parametrize(
-    ("status", "sent"), [(200, True), (204, True), (302, None), (404, False), (503, False)]
+    ("status", "sent"),
+    [
+        (200, True),
+        (204, True),
+        (302, None),
+        (404, False),
+        (500, False),
+        (502, None),
+        (503, False),
+        (504, None),
+    ],
 )
 async def test_says_whether_the_message_went_through(monkeypatch, make, status, sent) -> None:
     _patch_client(monkeypatch, _capture([], status))
