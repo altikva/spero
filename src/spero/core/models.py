@@ -106,6 +106,32 @@ class InvestigationLimits(BaseModel):
     per_day: int = Field(default=3, ge=0)
 
 
+class CloudRunScope(BaseModel):
+    """The Cloud Run service behind a target, and what may be read about it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # These go into URLs and filters: only what Google Cloud allows in such a name.
+    project: str = Field(pattern=r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
+    region: str = Field(pattern=r"^[a-z]+(-[a-z]+)+[0-9]{1,2}$")
+    service: str = Field(pattern=r"^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")
+    # No default: logs are more sensitive than metrics, so the policy has to choose.
+    reads: list[Literal["logs", "metrics", "revisions"]] = Field(min_length=1)
+    # Read the logs through this view, so that IAM can grant one service's logs only.
+    # Unset: the whole project's, filtered by Spero.
+    log_view: str | None = Field(
+        default=None,
+        pattern=r"^projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/locations/[a-z0-9-]{1,63}"
+        r"/buckets/[A-Za-z0-9_.-]{1,100}/views/[A-Za-z0-9_.-]{1,100}$",
+    )
+
+    @model_validator(mode="after")
+    def _view_is_for_logs(self) -> CloudRunScope:
+        if self.log_view is not None and "logs" not in self.reads:
+            raise ValueError("log_view has no effect unless reads names logs")
+        return self
+
+
 class InvestigateSpec(BaseModel):
     """Ask for an investigation when an alert opens on the target."""
 
@@ -116,6 +142,7 @@ class InvestigateSpec(BaseModel):
     # What an investigator built into Spero may read here. Unset: "kubernetes" only.
     # Logs can hold personal data and go to the model's provider: they are asked for.
     reads: list[Literal["kubernetes", "kubernetes-logs"]] | None = None
+    cloud_run: CloudRunScope | None = None
 
 
 class TargetPolicy(BaseModel):
@@ -236,17 +263,18 @@ class Policy(BaseModel):
 
     @model_validator(mode="after")
     def _reads_are_enforced(self) -> Policy:
-        """``reads`` binds Spero's own investigators; an external program is not held by it."""
+        """``reads`` and ``cloud_run`` bind Spero's own investigators, not a program."""
         from spero.investigators import INVESTIGATORS
 
         for target in self.targets:
             asked = target.investigate
-            if asked is None or asked.reads is None:
+            if asked is None or (asked.reads is None and asked.cloud_run is None):
                 continue
+            field = "reads" if asked.reads is not None else "cloud_run"
             type_ = self.investigators[asked.by].type
             if not INVESTIGATORS[type_].reads_targets:
                 raise ValueError(
-                    f"target {target.name!r} sets investigate.reads, which Spero cannot enforce "
+                    f"target {target.name!r} sets investigate.{field}, which Spero cannot enforce "
                     f"on an investigator of type {type_!r}: limit the program itself"
                 )
         return self

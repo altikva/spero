@@ -60,6 +60,7 @@ class Read:
     run: Callable[[Any], Awaitable[str | list[str]]]
     args: type[BaseModel] = NoArgs
     keep_end: bool = False  # what to keep of a text that is too long
+    max_line: int | None = None  # characters of one line
 
     async def text(self, args: BaseModel, *, redact: bool) -> str:
         """Read, then mask, then cut. Raises :class:`ReadError`, masked too.
@@ -73,11 +74,28 @@ class Read:
             raise ReadError(why[:_MAX_ERROR]) from None
         parts = [found] if isinstance(found, str) else found
         return "\n\n".join(
-            _bound(p, MAX_CHARS // len(parts), keep_end=self.keep_end, redact=redact) for p in parts
+            _bound(
+                p,
+                MAX_CHARS // len(parts),
+                keep_end=self.keep_end,
+                redact=redact,
+                max_line=self.max_line,
+            )
+            for p in parts
         )
 
 
-def _bound(text: str, limit: int, *, keep_end: bool, redact: bool) -> str:
+def ends(text: str, limit: int) -> str:
+    """``text`` cut in its middle: the error of a stack trace is at its end."""
+    if len(text) <= limit:
+        return text
+    head = limit // 3
+    return f"{text[:head]} [cut] {text[head - limit :]}"
+
+
+def _bound(
+    text: str, limit: int, *, keep_end: bool, redact: bool, max_line: int | None = None
+) -> str:
     """``text`` masked, then cut to ``limit``, saying so when something is missing."""
     missing = 0
     if len(text) > _MAX_RAW:
@@ -90,6 +108,8 @@ def _bound(text: str, limit: int, *, keep_end: bool, redact: bool) -> str:
         missing = whole - len(text)
     if redact:
         text = scrub(text)
+    if max_line is not None:
+        text = "\n".join(ends(line, max_line) for line in text.split("\n"))
     if len(text) > limit:
         missing += len(text) - limit
         text = text[-limit:] if keep_end else text[:limit]
@@ -102,13 +122,16 @@ def _bound(text: str, limit: int, *, keep_end: bool, redact: bool) -> str:
 
 def reads_for(target: TargetPolicy) -> list[Read]:
     """The reads the policy allows on ``target``."""
-    allowed = target.investigate.reads if target.investigate is not None else None
-    if target.provider == "owned":
-        return []
-    provider = make_provider(target.provider)
-    if not isinstance(provider, KubernetesProvider):
-        return []
-    return _Kubernetes(target, provider).reads(allowed)
+    from spero.investigators.cloud_run import cloud_run_reads
+
+    asked = target.investigate
+    found: list[Read] = []
+    provider = make_provider(target.provider) if target.provider != "owned" else None
+    if isinstance(provider, KubernetesProvider):
+        found += _Kubernetes(target, provider).reads(asked.reads if asked is not None else None)
+    if asked is not None and asked.cloud_run is not None:
+        found += cloud_run_reads(asked.cloud_run)
+    return found
 
 
 # --- Kubernetes -------------------------------------------------------------------

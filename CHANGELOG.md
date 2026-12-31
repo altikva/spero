@@ -37,11 +37,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Codex needs one hook, printed by `spero report --codex-hook`. `machine_silent_s` in the
   `sessions` block gives one alert when a machine stops reporting. An alert about a
   session that the channel did not take is sent again, five times at most.
-
 - **Built-in investigator**: the `claude` type. Claude chooses among read-only readings
   of the supervised Kubernetes object, its pods and their events, and writes the report,
   which says how many tokens it took. Pod logs are read only when the target names them in
   `investigate.reads`.
+- **Cloud Run readings** for the built-in investigator: `investigate.cloud_run` names a
+  service and which of its logs, metrics and revisions may be read. `log_view` reads the
+  logs through one log view, so that IAM can open one service's logs only. New `gcp` extra.
 - Claude can be reached through Google Cloud: `SPERO_AI_PLATFORM=vertex`,
   `SPERO_AI_PROJECT` and the `vertex` extra. This applies to every AI command.
 - `SPERO_AI_MODEL` sets the model of every AI command and of the investigator. Without it,
