@@ -20,6 +20,7 @@ import secrets
 import shutil
 import subprocess
 import time
+from collections import deque
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -29,8 +30,8 @@ from typing import Any, Protocol
 # On the first read of a conversation, how much of its end is looked at.
 _FIRST_READ = 16 * 1024 * 1024
 # The most places where a command is looked for in a command line, and letters hashed.
-_MAX_TRIES = 2000
-_MAX_HASHED = 4_000_000
+_MAX_TRIES = 200
+_MAX_HASHED = 1_000_000
 
 
 @dataclass(slots=True, frozen=True)
@@ -173,17 +174,18 @@ def _seconds(etime: str) -> int:
 def descendants(
     roots: Sequence[int], processes: dict[int, Process], *, include_roots: bool = False
 ) -> list[Process]:
+    """What these processes started, the closest first."""
     children: dict[int, list[int]] = {}
     for p in processes.values():
         children.setdefault(p.parent, []).append(p.pid)
     seen: dict[int, Process] = {}
-    stack = list(roots)
-    while stack:
-        pid = stack.pop()
+    queue = deque(roots)
+    while queue:
+        pid = queue.popleft()
         if pid in seen or pid not in processes:
             continue
         seen[pid] = processes[pid]
-        stack += children.get(pid, [])
+        queue += children.get(pid, [])
     return [p for p in seen.values() if include_roots or p.pid not in roots]
 
 

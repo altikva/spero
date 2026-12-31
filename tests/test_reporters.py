@@ -481,6 +481,32 @@ def test_codex_account_limit_until_its_hour(codex: CodexHome) -> None:
     assert not codex.gone()
 
 
+def test_codex_compares_a_bounded_number_of_processes(codex: CodexHome) -> None:
+    codex.event("task_started")
+    codex.call("c1", codex.SHELL)
+    codex.ask(codex.SHELL)
+    codex.run(21, f"bash -c {codex.SHELL}")
+    codex.now += 1
+    for pid in range(1000, 2000):
+        codex.run(pid, "cc -c x.c", parent=21)
+    assert codex.one() == ("working", None)
+    assert len(codex.asked) == 200
+
+
+def test_codex_a_busy_build_does_not_hide_the_approved_command(codex: CodexHome) -> None:
+    codex.event("task_started")
+    codex.call("c1", "make")
+    codex.call("c2", codex.SHELL)
+    codex.ask(codex.SHELL)
+    codex.run(21, "bash -c make")
+    for pid in range(1000, 2000):
+        codex.run(pid, "cc -c x.c", parent=21)
+    assert codex.one() == ("waiting", "permission")
+    codex.now += 60
+    codex.run(22, f"bash -c {codex.SHELL}")
+    assert codex.one() == ("working", None)
+
+
 def test_codex_reads_only_the_commands_it_started_since_the_request(codex: CodexHome) -> None:
     codex.run(21, "bash -c old")
     codex.now += 60

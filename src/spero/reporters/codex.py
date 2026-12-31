@@ -64,6 +64,8 @@ _EVENT = "PermissionRequest"
 # For a session whose file was never seen open:
 _IDLE_S = 3600  # an idle one leaves the list after this long
 _SILENT_S = 24 * 3600  # and so does one said to be working that writes nothing
+# The shell of a command is close to Codex, and the closest processes come first.
+_MAX_COMPARED = 200
 _LIMIT_S = 7 * 24 * 3600  # the longest an account limit holds, when no hour was given
 _ROLLOUT = re.compile(r"rollout-.*-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl")
 _NOT_A_PERSON = frozenset({"subagent", "guardian_review", "memory_consolidation"})
@@ -298,9 +300,10 @@ class Codex:
                 # Asked by a sub-agent, or for something that is not a command.
                 pending = at > r.answered_at
             else:
-                since = [p.pid for p in children if p.started >= at - 2]
+                since = [p for p in children if p.started >= at - 2][:_MAX_COMPARED]
                 pending = mark in under_way and not any(
-                    runs(mark, line, self.key) for line in self.command_lines(since)
+                    runs(mark, line, self.key)
+                    for line in self.command_lines([p.pid for p in since])
                 )
             if pending:
                 s.state, s.waiting_for, s.since = "waiting", "permission", at

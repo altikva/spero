@@ -473,13 +473,15 @@ sessions:
       waiting_s: 300         # has been waiting for an answer for 5 minutes
       rss_gb: 4              # memory, in GB of 10^9 bytes
       context_percent: 95    # how full its context is
-      lost: true             # left the list without saying it ended
+      lost: true             # left the list without saying it ended; for Codex, at each exit
 ```
 
 A limit you leave out never alerts. Each one opens its own alert on the usual
-[channel](#alerting) and closes it when things are back to normal. Memory and context have to fall 10% below
-their limit first, so that a value moving around it does not flood the channel. When the
-channel does not answer, the alert is sent again, at most five times over about 15 minutes.
+[channel](#alerting) and closes it when things are back to normal. Memory and context
+have to fall 10% below their limit first, so that a value moving around it does not
+flood the channel. When the channel does not answer, the alert is sent again, at most
+five times over about 15 minutes. Those tries do not survive a restart of `serve`: the
+alert then counts as sent.
 
 Every machine needs a token. `spero token add` prints it once and the store keeps only its
 hash:
@@ -574,7 +576,9 @@ It sends states, dates and counters, and the name of the folder a session works 
   open files cannot be read, a session that did nothing for an hour is `lost` too, and one
   that waits stays in the list.
 - **Accounts** are numbered in the order they are seen on the machine, and only the number
-  is sent. For Claude Code an account is the one signed in, for Codex it is the folder.
+  is sent. For Claude Code an account is the one signed in: its identifier is read from
+  `.claude.json`, which holds more than that, and nothing else in it is kept. For Codex it
+  is the folder.
 
 CI runs both tools every day in their latest version, on a fake model, to notice when these
 files change (`trials/agent_trial.py`).
