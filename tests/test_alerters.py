@@ -110,6 +110,23 @@ async def test_slack_fire_and_resolve_post_text(monkeypatch) -> None:
     assert "up" in resolve_body["text"]
 
 
+@pytest.mark.parametrize("event", ["fire", "resolve"])
+async def test_slack_text_cannot_mention_people_or_hide_a_link(monkeypatch, event) -> None:
+    captured: list[httpx.Request] = []
+    _patch_client(monkeypatch, _capture(captured))
+
+    detail = "got <!channel> & <https://evil.example|the dashboard>"
+    await getattr(SlackAlerter(SLACK_URL), event)("web<@U1>", detail)
+
+    import json
+
+    text = json.loads(captured[0].content)["text"]
+    assert "*web&lt;@U1&gt;*" in text
+    assert "got &lt;!channel&gt; &amp; &lt;https://evil.example|the dashboard&gt;" in text
+    assert "<" not in text
+    assert ">" not in text
+
+
 async def test_webhook_swallows_network_error(monkeypatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("boom", request=request)

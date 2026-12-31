@@ -244,6 +244,14 @@ async def test_an_unfinished_search_goes_on_then_says_so(
     assert len({(s["filter"], s["pageSize"]) for s in sent}) == 1
 
 
+async def test_an_unfinished_search_says_so_when_the_text_is_cut(google: Google) -> None:
+    page = {"entries": [{"textPayload": "y " * 450}] * 10, "nextPageToken": "more"}
+    google.answer = lambda request: httpx.Response(200, json=page)
+    text = await _read("logs", entries=200)
+    assert "earlier characters cut" in text
+    assert "did not finish" in text.splitlines()[-1]
+
+
 async def test_both_ends_of_a_long_entry_are_kept(google: Google) -> None:
     middle = '  File "/app/main.py", line 3, in pay\n'
     for count in (60, 5000):
