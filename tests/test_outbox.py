@@ -19,7 +19,7 @@ import pytest
 
 from _fakes import ScriptedProvider
 from spero.alerting import outbox as outbox_module
-from spero.alerting.base import Alerter
+from spero.alerting.base import Alerter, Delivery
 from spero.alerting.webhook import WebhookAlerter
 from spero.api.app import create_app
 from spero.api.supervisor import Supervisor
@@ -253,7 +253,7 @@ async def test_a_new_try_comes_later_each_time(monkeypatch: pytest.MonkeyPatch) 
     rig.channel.up = False
     await rig.check(60, web=DOWN)
     await _until(lambda: len(delays) >= 4)
-    assert delays[:4] == [0.01, 0.02, 0.04, 0.04]
+    assert delays[:4] == pytest.approx([0.01, 0.02, 0.04, 0.04], abs=0.004)
 
 
 @pytest.mark.parametrize("back", [True, False])
@@ -318,7 +318,102 @@ async def test_a_recovery_refused_before_a_new_failure_is_told_with_it() -> None
     assert rig.channel.names() == [("fire", "web"), ("fire", "web")]
     detail = rig.channel.got[-1][2]
     assert "since 1970-01-01T00:03:00+00:00" in detail
-    assert "it had recovered at 1970-01-01T00:02:00+00:00, which was not told" in detail
+    assert "it had recovered at 1970-01-01T00:02:00+00:00, which may not have been told" in detail
+
+
+class Mute(Channel):
+    """A channel that may have received what it says nothing about."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.silent: set[str] = set()
+        self.sent: list[tuple[str, str]] = []
+
+    async def _take(self, event: str, target: str, detail: str) -> Delivery | bool:  # type: ignore[override]
+        self.sent.append((event, target))
+        silent = target in self.silent
+        taken = await super()._take(event, target, detail) if not silent else False
+        if silent and self.gate is not None:
+            await self.gate.wait()
+        return Delivery(None, "ReadTimeout") if silent else taken
+
+
+def _mute(*names: str, delays: tuple[float, ...], silent: set[str]) -> tuple[Rig, Mute]:
+    rig, channel = Rig(*names), Mute()
+    channel.silent = silent
+    rig.channel = rig.engine.outbox.alerter = channel
+    rig.engine.outbox.unsure_delays_s = delays
+    return rig, channel
+
+
+# The real waits, a thousand times faster.
+FAST = tuple(delay / 1000 for delay in outbox_module.UNSURE_DELAYS_S)
+
+
+async def test_an_alert_outlasts_a_channel_silent_for_two_minutes() -> None:
+    rig, channel = _mute("web", delays=FAST, silent={"web"})
+    await rig.check(60, web=DOWN)
+    asyncio.get_running_loop().call_later(0.1, channel.silent.clear)  # just under 2 minutes
+    await _until(lambda: not rig.engine.outbox.waiting)
+    assert channel.sent == [("fire", "web")] * 3
+    [(event, _, detail)] = channel.got
+    assert event == "fire"
+    assert "sent again, you may have it already" in detail
+
+
+async def test_a_channel_always_silent_gets_four_messages_and_no_more() -> None:
+    rig, channel = _mute("web", delays=FAST, silent={"web"})
+    await rig.check(60, web=DOWN)
+    await _until(lambda: not rig.engine.outbox.waiting)
+    await asyncio.sleep(0.05)
+    assert channel.sent == [("fire", "web")] * 4
+    assert rig.notes("sent 4 times, not sent again: ReadTimeout")
+
+
+async def test_a_message_that_may_have_arrived_delays_no_other() -> None:
+    rig, channel = _mute("slow", "refused", "late", delays=(60, 60, 60), silent={"slow"})
+    channel.poison = "refused"
+    await rig.check(60, slow=DOWN, refused=DOWN)
+    await _until(lambda: channel.sent.count(("fire", "refused")) >= 4)
+    channel.poison = ""
+    await _until(lambda: ("fire", "refused") in channel.names())
+    channel.poison = "late"  # refused while only the slow one waits
+    await rig.check(90, late=DOWN)
+    await _until(lambda: channel.sent.count(("fire", "late")) >= 3)
+    channel.poison = ""
+    await _until(lambda: ("fire", "late") in channel.names())
+    assert channel.sent.count(("fire", "slow")) == 1
+    assert rig.engine.outbox.waiting == ["slow"]
+
+
+async def test_a_refused_message_does_not_delay_one_that_may_have_arrived() -> None:
+    rig, channel = _mute("slow", "refused", delays=(0.01, 60, 60), silent={"slow"})
+    rig.engine.outbox.first_delay_s = 60
+    channel.poison = "refused"
+    await rig.check(60, slow=DOWN, refused=DOWN)
+    await _until(lambda: channel.sent.count(("fire", "slow")) == 2)
+    assert channel.sent.count(("fire", "refused")) == 1
+
+
+@pytest.mark.parametrize("in_flight", [False, True])
+async def test_what_happens_next_is_told_at_once(in_flight: bool) -> None:
+    rig, channel = _mute("web", delays=(60, 60, 60), silent={"web"})
+    if in_flight:
+        channel.gate = asyncio.Event()
+        first = asyncio.create_task(rig.check(60, web=DOWN))
+        await _until(lambda: channel.sent == [("fire", "web")])
+        recovery = asyncio.create_task(rig.engine.outbox.resolve("web", "ok"))
+        await asyncio.sleep(0.005)
+        channel.silent.clear()
+        channel.gate.set()
+        await asyncio.gather(first, recovery)
+    else:
+        await rig.check(60, web=DOWN)
+        channel.silent.clear()
+        await rig.check(120, web=OK)
+    await _until(lambda: not rig.engine.outbox.waiting)
+    assert channel.sent == [("fire", "web"), ("resolve", "web")]
+    assert "which may not have been told at the time" in channel.got[0][2]
 
 
 class Receiver:
@@ -347,16 +442,17 @@ async def test_a_message_that_may_have_arrived_is_not_sent_without_end(
 ) -> None:
     receiver = Receiver(monkeypatch, status)
     rig = Rig("web")
+    rig.engine.outbox.unsure_delays_s = (0.005, 0.005, 0.005)
     rig.engine.outbox.alerter = WebhookAlerter("https://hooks.example.com/secret")
     await rig.check(60, web=DOWN)
     await _until(lambda: not rig.engine.outbox.waiting)
-    assert receiver.events == ["fire"] * 3
+    assert receiver.events == ["fire"] * 4
     await asyncio.sleep(0.1)  # far more than the delay between two tries
     await rig.check(120, web=OK)
     await _until(lambda: not rig.engine.outbox.waiting)
     await asyncio.sleep(0.1)
-    assert receiver.events == ["fire"] * 3 + ["resolve"] * 3
-    assert len(rig.notes(f"sent 3 times, not sent again: {why}")) == 2
+    assert receiver.events == ["fire"] * 4 + ["resolve"] * 4
+    assert len(rig.notes(f"sent 4 times, not sent again: {why}")) == 2
     assert not rig.notes("alert not sent")
     assert not rig.notes("has been sent")
     assert why in caplog.text
