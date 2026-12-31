@@ -64,6 +64,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `spero top`.
 - **Slack alerts**: the detail of a failure or of a recovery can no longer mention people
   or hide a link. `&`, `<` and `>` are escaped, in the target name too.
+- **Events said to be lost although they were stored**: when a stop gave up while the
+  store was committing, those events were counted as lost. The log now says that they may
+  be stored or lost, and `dropped` leaves them out.
+- `spero top` logs the events it lost when its screen crashes or is interrupted too, and
+  exits with an error after a crash.
 
 ## [0.7.0] - 2026-12-29
 

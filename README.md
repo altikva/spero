@@ -616,8 +616,9 @@ were lost meanwhile.
 
 When `watch` or `top --store` stops, events still waiting for the store get one last
 try of at most 2 seconds, after the owned processes have ended. If the store does not
-take them, one line in the log says how many are lost. A process killed with SIGKILL
-cannot say anything, and loses them too.
+take them, one line in the log says how many are lost. Events that the store was
+committing at that moment are counted in a line of their own, because it may still have
+taken them. A process killed with SIGKILL cannot say anything, and loses them too.
 
 ## Kubernetes deployment
 

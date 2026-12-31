@@ -472,6 +472,39 @@ async def test_a_blocked_store_does_not_hold_the_stop(
     assert _stored(db) == []
 
 
+@pytest.mark.parametrize("taken", [True, False])
+async def test_events_being_committed_at_the_stop_are_not_said_lost(
+    db: SAEngine, caplog: pytest.LogCaptureFixture, taken: bool
+) -> None:
+    started, release = threading.Event(), threading.Event()
+
+    def hold(_conn: object) -> None:
+        if not started.is_set():
+            started.set()
+            release.wait(5)
+            if not taken:
+                raise sqlite3.OperationalError("disk I/O error")
+
+    engine = _engine()
+    _record(engine, 1, 4)
+    event.listen(db, "commit", hold)
+    writing = asyncio.create_task(engine.persist(db))
+    assert await asyncio.to_thread(started.wait, 5)
+    _record(engine, 5, 7)  # four being committed, three waiting behind them
+    await _stopped_watch(engine, db)
+    writing.cancel()
+    release.set()
+    for thread in threading.enumerate():
+        if thread.name == "spero-events":
+            await asyncio.to_thread(thread.join, 6)
+    assert _stored(db) == ([1, 2, 3, 4] if taken else [])
+    assert engine.dropped == 3
+    assert [m for m in caplog.messages if m.startswith("stopped")] == [
+        "stopped while the store was taking events: 4 may be stored or lost",
+        "stopped before the store could take the last events: 3 lost, 3 since the start",
+    ]
+
+
 async def test_a_slow_store_that_answers_in_time_loses_nothing(
     db: SAEngine, caplog: pytest.LogCaptureFixture
 ) -> None:
