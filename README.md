@@ -328,6 +328,7 @@ failures are reported as usual, and the events say why. `spero run`, which check
 `spero heal` do not use them.
 
 The alert leaves when the network is back, with the time of the cut: see [Alerting](#alerting).
+To be told during the cut, have something outside this machine notice its silence.
 
 ### Waiting before acting on a target that is not ready
 
