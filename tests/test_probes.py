@@ -61,7 +61,7 @@ async def test_process_probe_unhealthy() -> None:
 )
 async def test_process_probe_that_cannot_list_is_not_remediable(rc: int, stderr: str) -> None:
     r = await ProcessProbe(name="redis").check(ScriptedProvider(fixed(rc, "", stderr)))
-    assert (r.healthy, r.state, r.remediable) == (False, "unknown", False)
+    assert (r.healthy, r.is_unread, r.remediable) == (False, True, False)
     assert (stderr or "rc=255") in r.detail
 
 

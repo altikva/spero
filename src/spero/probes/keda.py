@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 from typing import ClassVar
 
-from spero.probes.base import Probe, ProbeResult
+from spero.probes.base import Probe, ProbeResult, kubectl_failed
 from spero.providers.base import Provider
 
 
@@ -51,11 +51,11 @@ class KedaScaledObjectProbe(Probe):
     async def check(self, provider: Provider) -> ProbeResult:
         r = await provider.run(["get", "scaledobject", self.name, "-o", "json"], timeout=30)
         if not r.ok:
-            return ProbeResult(False, f"kubectl get scaledobject failed: {r.stderr.strip()}")
+            return kubectl_failed("get scaledobject", r)
         try:
             conditions = json.loads(r.stdout).get("status", {}).get("conditions", [])
         except json.JSONDecodeError as exc:
-            return ProbeResult(False, f"could not parse kubectl json: {exc}")
+            return ProbeResult.unread(f"could not parse kubectl json: {exc}")
         ready = _condition(conditions, "Ready")
         if ready != "True":
             return ProbeResult.read(False, f"{self.name}: ScaledObject not Ready (Ready={ready})")

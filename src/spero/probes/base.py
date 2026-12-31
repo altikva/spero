@@ -15,10 +15,12 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from spero.providers.base import Provider
+from spero.providers.command import NOT_FOUND_RC, TIMEOUT_RC, CommandResult
 
-# The target answered, and said it is not ready. Any other failed result means it
-# could not be read, which is never delayed.
+# The target answered, and said it is not ready. Only this state can be delayed.
 NOT_READY = "not_ready"
+# The check could not be made: nothing is known about the target.
+UNREAD = "unread"
 
 
 @dataclass(slots=True)
@@ -40,6 +42,38 @@ class ProbeResult:
     def read(cls, healthy: bool, detail: str) -> ProbeResult:
         """The result of a status that was actually read, ready or not."""
         return cls(healthy, detail, state="" if healthy else NOT_READY)
+
+    @classmethod
+    def unread(cls, detail: str) -> ProbeResult:
+        """The check could not be made: a missing tool, a refused access, no answer.
+
+        Not a failure of the target: the engine says so once and remediates nothing.
+        """
+        return cls(False, detail, state=UNREAD, remediable=False)
+
+    @property
+    def is_unread(self) -> bool:
+        return self.state == UNREAD
+
+
+def not_run(result: CommandResult) -> bool:
+    """The command of a check was not found, could not reach its host, or hung.
+
+    Only for a tool that bounds its own wait: elsewhere a hang can be the failure.
+    """
+    return result.returncode in (NOT_FOUND_RC, TIMEOUT_RC)
+
+
+def kubectl_failed(what: str, result: CommandResult) -> ProbeResult:
+    """The result of a kubectl command that failed.
+
+    An object that does not exist is an answer of the cluster, and a failure of the
+    target. Anything else (access refused, no connection) says nothing about it.
+    """
+    detail = f"kubectl {what} failed: {result.stderr.strip()}"
+    if "(NotFound)" in result.stderr:
+        return ProbeResult(False, detail)
+    return ProbeResult.unread(detail)
 
 
 class Probe(ABC):

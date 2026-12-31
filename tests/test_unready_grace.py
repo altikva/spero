@@ -25,7 +25,7 @@ from spero.core.engine import ActionStatus, Engine, TargetOutcome
 from spero.core.models import Policy
 from spero.core.policy import load_policy_str
 from spero.probes import PROBES, build_probe
-from spero.probes.base import NOT_READY
+from spero.probes.base import NOT_READY, UNREAD
 from spero.providers.command import CommandResult
 
 READY = CommandResult(0, json.dumps({"status": {"ready": True}}), "")
@@ -126,7 +126,7 @@ async def test_read_error_alerts_at_once_before_the_delay(unreadable: CommandRes
     rig = Rig(_policy())
     outcome = await rig.at(0, unreadable)
 
-    assert outcome.failures == 1
+    assert outcome.unread and outcome.failures == 0
     assert len(rig.alerts.fired) == 1
 
 
@@ -134,13 +134,14 @@ async def test_read_error_during_the_delay_alerts_and_keeps_the_delay() -> None:
     rig = Rig(_policy())
     await rig.at(0, UNREADY)
     failed = await rig.at(10, UNREADABLE)
-    assert failed.failures == 1
+    assert failed.unread and failed.failures == 0
     assert len(rig.alerts.fired) == 1
 
     waiting = await rig.at(15, UNREADY)
+    assert waiting.failures == 0 and len(rig.alerts.fired) == 1
     elapsed = await rig.at(20, UNREADY)
-    assert waiting.failures == 1  # the delay neither counts nor clears
-    assert elapsed.failures == 2  # still measured from the first reading
+    assert elapsed.failures == 1  # still measured from the first reading
+    assert len(rig.alerts.fired) == 2  # the first one only said "could not be read"
 
 
 async def test_attempts_are_counted_only_after_the_delay() -> None:
@@ -210,7 +211,7 @@ async def test_supported_probes_tell_not_ready_from_unreadable(
     read = await built.check(ScriptedProvider(fixed(0, json.dumps(body))))
     assert (read.healthy, read.state) == (False, NOT_READY)
     failed = await built.check(ScriptedProvider(fixed(1, "", "boom")))
-    assert (failed.healthy, failed.state) == (False, "")
+    assert (failed.healthy, failed.state, failed.remediable) == (False, UNREAD, False)
 
 
 @pytest.mark.parametrize("grace", [-1, float("inf")])

@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 from typing import ClassVar
 
-from spero.probes.base import Probe, ProbeResult
+from spero.probes.base import Probe, ProbeResult, kubectl_failed
 from spero.providers.base import Provider
 
 
@@ -52,18 +52,18 @@ class ResourceUsageProbe(Probe):
     async def check(self, provider: Provider) -> ProbeResult:
         top = await provider.run(["top", "pod", "-l", self.selector, "--no-headers"], timeout=30)
         if not top.ok:
-            return ProbeResult(False, f"kubectl top failed: {top.stderr.strip()}")
+            return kubectl_failed("top", top)
         usage = _parse_top(top.stdout)
         if not usage:
             return ProbeResult(True, f"no pods match {self.selector!r}")
 
         spec = await provider.run(["get", "pods", "-l", self.selector, "-o", "json"], timeout=30)
         if not spec.ok:
-            return ProbeResult(False, f"kubectl get pods failed: {spec.stderr.strip()}")
+            return kubectl_failed("get pods", spec)
         try:
             requests = _parse_requests(spec.stdout)
         except json.JSONDecodeError as exc:
-            return ProbeResult(False, f"could not parse kubectl json: {exc}")
+            return ProbeResult.unread(f"could not parse kubectl json: {exc}")
 
         worst_pct = -1.0
         worst_detail = ""

@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 from typing import ClassVar
 
-from spero.probes.base import Probe, ProbeResult
+from spero.probes.base import Probe, ProbeResult, kubectl_failed
 from spero.providers.base import Provider
 
 
@@ -59,11 +59,11 @@ class KnativeServiceProbe(Probe):
     async def check(self, provider: Provider) -> ProbeResult:
         r = await provider.run(["get", "ksvc", self.name, "-o", "json"], timeout=30)
         if not r.ok:
-            return ProbeResult(False, f"kubectl get ksvc failed: {r.stderr.strip()}")
+            return kubectl_failed("get ksvc", r)
         try:
             status = json.loads(r.stdout).get("status", {})
         except json.JSONDecodeError as exc:
-            return ProbeResult(False, f"could not parse kubectl json: {exc}")
+            return ProbeResult.unread(f"could not parse kubectl json: {exc}")
 
         conditions = status.get("conditions", [])
         ready = _ksvc_find(conditions, "Ready")

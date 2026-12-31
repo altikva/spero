@@ -147,6 +147,7 @@ class Supervisor:
                 "healthy": None,
                 "stopped": False,
                 "supervised": True,
+                "unread": False,
                 "failures": 0,
                 "detail": "",
                 "action": None,
@@ -155,9 +156,10 @@ class Supervisor:
             "target": name,
             "provider": provider,
             "probe": probe,
-            "healthy": None if o.unsupervised else o.healthy,
+            "healthy": None if o.unsupervised or o.unread else o.healthy,
             "stopped": o.stopped,
             "supervised": not o.unsupervised,
+            "unread": o.unread,
             "failures": o.failures,
             "detail": o.detail,
             "action": _action_dict(o),
@@ -202,8 +204,16 @@ class Supervisor:
         ]
         for t in self.policy.targets:
             o = self.latest.get(t.name)
-            if o is not None and not o.unsupervised:
+            if o is not None and not o.unsupervised and not o.unread:
                 lines.append(f'spero_target_healthy{{target="{_esc(t.name)}"}} {int(o.healthy)}')
+        lines += [
+            "# HELP spero_target_unread 1 if the target could not be read, healthy or not",
+            "# TYPE spero_target_unread gauge",
+        ]
+        for t in self.policy.targets:
+            o = self.latest.get(t.name)
+            unread = o is not None and o.unread
+            lines.append(f'spero_target_unread{{target="{_esc(t.name)}"}} {int(unread)}')
         lines += [
             "# HELP spero_target_stopped 1 if the target is stopped on request",
             "# TYPE spero_target_stopped gauge",

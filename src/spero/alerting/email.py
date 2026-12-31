@@ -49,6 +49,9 @@ class EmailAlerter(Alerter):
     async def fire(self, target: str, detail: str) -> None:
         await self._send(f"ALERT {target}", f"{target} is unhealthy: {detail}")
 
+    async def unread(self, target: str, detail: str) -> None:
+        await self._send(f"NOT READ {target}", f"{target} could not be read: {detail}")
+
     async def resolve(self, target: str, detail: str) -> None:
         await self._send(f"RESOLVED {target}", f"{target} recovered: {detail}")
 

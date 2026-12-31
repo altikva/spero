@@ -55,6 +55,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `DB_PASSWORD`, passwords in a URL, command line options, Basic credentials and whole
   private keys.
 - The `ai` extra needs `anthropic` 2.25 or later.
+- **A check that could not be made is no longer a failure of the target**: a missing
+  tool, a refused access or a cluster that does not answer is told once, as "could not be
+  read", in the alert, `spero watch`, `spero top` and the events. It is not counted, does
+  not start an investigation and never leads to a remediation, `spero heal` included.
+  Until now it was called down at every check, and most probes let a remediation run.
+  `GET /status` gains `unread`, with `healthy` then null, the metrics gain
+  `spero_target_unread`, and the webhook adds `"unread": true` to its `fire`.
+- The `command` probe takes `unread_exit_code`, the code with which your command says that
+  it could not read. Without it, nothing changes for that probe.
 
 ### Fixed
 

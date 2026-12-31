@@ -20,7 +20,7 @@ import json
 from datetime import UTC, datetime
 from typing import ClassVar
 
-from spero.probes.base import Probe, ProbeResult
+from spero.probes.base import Probe, ProbeResult, kubectl_failed
 from spero.providers.base import Provider
 
 
@@ -45,11 +45,11 @@ class PodReadyProbe(Probe):
     async def check(self, provider: Provider) -> ProbeResult:
         r = await provider.run(["get", "pods", "-l", self.selector, "-o", "json"], timeout=30)
         if not r.ok:
-            return ProbeResult(False, f"kubectl get pods failed: {r.stderr.strip()}")
+            return kubectl_failed("get pods", r)
         try:
             items = json.loads(r.stdout).get("items", [])
         except json.JSONDecodeError as exc:
-            return ProbeResult(False, f"could not parse kubectl json: {exc}")
+            return ProbeResult.unread(f"could not parse kubectl json: {exc}")
         ready = sum(1 for pod in items if _pod_ready(pod))
         healthy = ready >= self.min_ready
         return ProbeResult.read(healthy, f"{ready}/{self.min_ready} ready for {self.selector!r}")
@@ -73,11 +73,11 @@ class DeploymentProbe(Probe):
     async def check(self, provider: Provider) -> ProbeResult:
         r = await provider.run(["get", "deployment", self.name, "-o", "json"], timeout=30)
         if not r.ok:
-            return ProbeResult(False, f"kubectl get deployment failed: {r.stderr.strip()}")
+            return kubectl_failed("get deployment", r)
         try:
             data = json.loads(r.stdout)
         except json.JSONDecodeError as exc:
-            return ProbeResult(False, f"could not parse kubectl json: {exc}")
+            return ProbeResult.unread(f"could not parse kubectl json: {exc}")
         desired = int(data.get("spec", {}).get("replicas", 0) or 0)
         available = int(data.get("status", {}).get("availableReplicas", 0) or 0)
         if desired == 0:  # intentionally scaled to zero: nothing wanted, nothing missing
@@ -110,11 +110,11 @@ class PvcProbe(Probe):
     async def check(self, provider: Provider) -> ProbeResult:
         r = await provider.run(["get", "pvc", self.name, "-o", "json"], timeout=30)
         if not r.ok:
-            return ProbeResult(False, f"kubectl get pvc failed: {r.stderr.strip()}")
+            return kubectl_failed("get pvc", r)
         try:
             status = json.loads(r.stdout).get("status", {})
         except json.JSONDecodeError as exc:
-            return ProbeResult(False, f"could not parse kubectl json: {exc}")
+            return ProbeResult.unread(f"could not parse kubectl json: {exc}")
 
         phase = status.get("phase", "Unknown") or "Unknown"
         capacity = ""
@@ -152,17 +152,17 @@ class CertExpiryProbe(Probe):
         try:
             from cryptography import x509
         except ImportError:
-            return ProbeResult(
-                False, "cert-expiry needs the 'certs' extra: pip install spero[certs]"
+            return ProbeResult.unread(
+                "cert-expiry needs the 'certs' extra: pip install spero[certs]"
             )
 
         r = await provider.run(["get", "secret", self.secret, "-o", "json"], timeout=30)
         if not r.ok:
-            return ProbeResult(False, f"kubectl get secret failed: {r.stderr.strip()}")
+            return kubectl_failed("get secret", r)
         try:
             data = json.loads(r.stdout).get("data", {})
         except json.JSONDecodeError as exc:
-            return ProbeResult(False, f"could not parse kubectl json: {exc}")
+            return ProbeResult.unread(f"could not parse kubectl json: {exc}")
         if not isinstance(data, dict) or self.key not in data:
             return ProbeResult(False, f"{self.secret}: no data[{self.key!r}] in secret")
 
@@ -212,11 +212,11 @@ class RestartCountProbe(Probe):
     async def check(self, provider: Provider) -> ProbeResult:
         r = await provider.run(["get", "pods", "-l", self.selector, "-o", "json"], timeout=30)
         if not r.ok:
-            return ProbeResult(False, f"kubectl get pods failed: {r.stderr.strip()}")
+            return kubectl_failed("get pods", r)
         try:
             items = json.loads(r.stdout).get("items", [])
         except json.JSONDecodeError as exc:
-            return ProbeResult(False, f"could not parse kubectl json: {exc}")
+            return ProbeResult.unread(f"could not parse kubectl json: {exc}")
         if not items:
             return ProbeResult(True, f"no pods match {self.selector!r}")
 

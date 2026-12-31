@@ -242,6 +242,36 @@ A channel also receives the summary of an [investigation](#investigations)'s rep
 at 1,000 characters and without web addresses (`"event": "report"` on the webhook). The
 excerpts, the probable cause and the next step stay in Spero.
 
+### When a target cannot be read
+
+A check can fail to be made: a missing tool, an expired token, a host or a cluster that
+does not answer. Spero then knows nothing about the target, and says that instead of
+calling it down:
+
+- one alert says that it "could not be read". Another follows when it reads healthy
+  again, or when it reads as failing. On the webhook it is a `fire` with `"unread": true`;
+- `spero watch` prints it once and `top` shows `not read`. The events tell when it began,
+  each new reason, and when it ended;
+- nothing is remediated, not even by `spero heal`, and no investigation is started. The
+  failure count stays as it was, and so does an alert already open;
+- `GET /status` gives `"healthy": null, "unread": true`, and the metrics give
+  `spero_target_unread` instead of `spero_target_healthy`.
+
+A Kubernetes object that does not exist is a failure of the target, not a refused read.
+
+A `command` probe has to say it itself, with an exit code of your choice. Without this
+setting every code but 0 is a failure:
+
+```yaml
+targets:
+  - name: billing
+    probe:
+      type: command
+      params:
+        command: [/usr/local/bin/check-billing]
+        unread_exit_code: 3
+```
+
 ### Waiting before acting on a target that is not ready
 
 ```yaml
@@ -264,7 +294,7 @@ second reading, 30 s later than with `unready_grace_s: 0`.
 - During the delay the target shows as unhealthy and each reading is recorded as an
   event. One healthy reading resets the delay. Remediation attempts are counted only
   once it has elapsed.
-- A failed reading (command error, unparseable output) is never delayed.
+- A target that [cannot be read](#when-a-target-cannot-be-read) is told at once.
 - A value above 0 is accepted on the `elpio-*`, `knative-service`, `keda-scaledobject`,
   `pod`, `deployment`, `pvc`, `restart-count` and `cert-expiry` probes, and refused
   when the policy is loaded on any other, `resource-usage` included.

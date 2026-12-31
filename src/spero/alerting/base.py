@@ -63,9 +63,17 @@ class Alerter(ABC):
     async def fire(self, target: str, detail: str) -> bool | None:
         """A target just transitioned to unhealthy."""
 
+    async def unread(self, target: str, detail: str) -> bool | None:
+        """A target can no longer be read: nobody knows whether it is healthy.
+
+        ``resolve`` follows when it reads healthy again, ``fire`` when it reads
+        unhealthy. A channel that does not override this gets it as a ``fire``.
+        """
+        return await self.fire(target, f"could not be read: {detail}")
+
     @abstractmethod
     async def resolve(self, target: str, detail: str) -> bool | None:
-        """A previously-unhealthy target recovered."""
+        """A target that was unhealthy, or could not be read, is healthy again."""
 
     async def report(self, target: str, report: Report, *, recovered: bool = False) -> None:
         """An investigation ended. A channel that does not override this drops it.
@@ -80,6 +88,9 @@ class NullAlerter(Alerter):
     """Does nothing. The default when no channel is configured."""
 
     async def fire(self, target: str, detail: str) -> bool | None:
+        return None
+
+    async def unread(self, target: str, detail: str) -> bool | None:
         return None
 
     async def resolve(self, target: str, detail: str) -> bool | None:
