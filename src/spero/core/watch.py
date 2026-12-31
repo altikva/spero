@@ -121,7 +121,8 @@ def _add_jobs(
 def _check_now(scheduler: AsyncIOScheduler, engine: Engine) -> None:
     """Bring forward the next check of the targets whose failures were held."""
     for target in engine.policy.targets:
-        if engine.network.concerns(target) and scheduler.get_job(target.name) is not None:
+        held = engine.network.concerns(target) and engine.could_not_read(target.name)
+        if held and scheduler.get_job(target.name) is not None:
             scheduler.modify_job(target.name, next_run_time=datetime.now(UTC))
 
 

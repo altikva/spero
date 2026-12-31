@@ -52,7 +52,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The policy names at least two reference points under `network`, and `needs_network` says
   which targets are reached over the network. While no reference point answers, the failures
   of these targets are held: not counted, not remediated. One that answers is enough for
-  every failure to be reported as usual, and so is any doubt about the reference points.
+  every failure to be reported as usual, and so is a target that answers, or any doubt about
+  the reference points.
   Without `network` nothing changes.
 
 ### Changed

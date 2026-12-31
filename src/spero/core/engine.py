@@ -66,7 +66,7 @@ from spero.alerting.outbox import Outbox
 from spero.core.breaker import BreakerState, BreakerStore, MemoryBreakerStore
 from spero.core.investigate import Investigations, iso, new_id
 from spero.core.models import Autonomy, Policy, RemediationSpec, TargetPolicy
-from spero.core.network import Network
+from spero.core.network import Network, Verdict
 from spero.core.sessions import duration
 from spero.core.stop import MemoryStopStore, StopState, StopStore
 from spero.investigators import Incident, IncidentEvent, Report, ReportStatus
@@ -588,11 +588,18 @@ class Engine:
         provider = self.provider_factory(target.provider)
         probe = build_probe(target.probe)
         node = target.provider
+        lost_since = self.network.lost_since
         result = await probe.check(provider)
         cut = False
         # A single cycle cannot know whether the reference points used to answer.
         if self.delay_unready and self.network.concerns(target):
-            result, cut = await self._consider_network(target, probe, provider, result)
+            self.network.refresh()
+            # Not ready, or held by another process: that was read, so the network works.
+            read = result.state == NOT_READY or not (result.remediable or result.is_unread)
+            if result.healthy or read:
+                await self.network.answered(target.name, lost_since)
+            else:
+                result, cut = await self._consider_network(target, probe, provider, result)
         if target.name in self._retired:  # removed by a reload while this probe ran
             return TargetOutcome(target.name, result.healthy, result.detail, 0)
 
@@ -660,14 +667,10 @@ class Engine:
         self, target: TargetPolicy, probe: Probe, provider: Provider, result: ProbeResult
     ) -> tuple[ProbeResult, bool]:
         """The reading to go by, and whether it only means that the network is lost."""
-        self.network.refresh()
-        # Not ready, or held by another process: that was read, so the network works.
-        answered = result.state == NOT_READY or not (result.remediable or result.is_unread)
-        if result.healthy or answered:
-            return result, False
-        if await self.network.is_lost():
+        verdict = await self.network.verdict()
+        if verdict is Verdict.lost:
             return result, True
-        if target.name in self._open_alerts:
+        if verdict is Verdict.unknown or target.name in self._open_alerts:
             return result, False
         # The network may have come back since the reading: look again before alerting.
         again = await probe.check(provider)
@@ -675,6 +678,10 @@ class Engine:
             detail = f"failed once, then answered at once: {result.detail}"
             self._record(target.provider, target.name, "info", detail)
         return again, False
+
+    def could_not_read(self, name: str) -> bool:
+        """Whether the last check of a target could not be made."""
+        return name in self._unread
 
     async def _not_read(
         self, node: str, target: TargetPolicy, detail: str, *, alert: bool = True

@@ -24,6 +24,7 @@ from spero.core.models import Policy
 from spero.core.network import NETWORK, TRUST_S
 from spero.core.policy import load_policy_str
 from spero.core.watch import watch
+from spero.probes.base import ProbeResult
 from spero.providers.command import CommandResult
 
 OK = CommandResult(0, "ok", "")
@@ -158,7 +159,7 @@ async def test_without_reference_points_nothing_changes() -> None:
     rig.cut()
     await rig.check()
     assert sorted(rig.alerts.take()) == [("fire", n) for n in NAMES]
-    assert rig.asked == NAMES  # no second look either
+    assert sorted(rig.asked) == NAMES  # no second look either
     assert rig.restarts == 5
 
 
@@ -255,7 +256,8 @@ async def test_the_references_are_asked_once_for_all_and_seldom_when_all_is_well
     rig.cut()
     rig.engine.network.poll_s = 60
     await rig.check()
-    assert [rig.asked.count(r) for r in REFERENCES] == [2, 2]
+    # Not once per target. One that fails just as a round ends may ask a second one.
+    assert all(rig.asked.count(r) in (2, 3) for r in REFERENCES)
 
 
 async def test_watch_checks_the_targets_as_soon_as_the_network_is_back() -> None:
@@ -268,16 +270,144 @@ async def test_watch_checks_the_targets_as_soon_as_the_network_is_back() -> None
         while "ref-2" not in rig.asked:
             await asyncio.sleep(0.002)
         rig.cut()
-        assert rig.engine.network.on_back is not None
-        rig.engine.network.on_back()  # brings the next check forward
-        while rig.engine.network.lost_since is None:
-            await asyncio.sleep(0.002)
+        await rig.engine.supervise(policy.targets[0])  # its own next check is in an hour
+        assert rig.engine.network.lost_since is not None
         rig.down = {"a"}
         while ("fire", "a") not in [(e, t) for e, t, _ in rig.alerts.got]:
             await asyncio.sleep(0.002)
         stop.set()
         await task
     assert rig.alerts.take() == [("fire", NETWORK), ("resolve", NETWORK), ("fire", "a")]
+
+
+async def test_a_target_that_answers_proves_that_the_network_works() -> None:
+    """Reference points silent for a reason of their own must not hide an outage."""
+    rig = Rig(_policy())
+    await rig.check()
+    rig.down = {*REFERENCES, "e"}
+    for _ in range(6):
+        await rig.check()
+    [lost, back, failing] = rig.alerts.got
+    assert lost[:2] == ("fire", NETWORK)
+    assert back[:2] == ("resolve", NETWORK)
+    assert "answers while no reference point does" in back[2]
+    assert failing[:2] == ("fire", "e")
+    assert rig.restarts  # remediated as usual
+    assert not rig.notes("back after")
+
+    rig.down.clear()
+    await rig.check(after=300)  # they answer again, and are believed again
+    rig.alerts.take()
+    rig.cut()
+    await rig.check()
+    assert rig.alerts.take() == [("fire", NETWORK)]
+
+
+async def test_a_target_that_is_not_ready_has_answered_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    class NotReady:
+        async def check(self, _provider: object) -> ProbeResult:
+            return ProbeResult.read(False, "0 of 1 ready")
+
+    rig = Rig(_policy(["a"]))
+    await rig.check()
+    rig.cut()
+    await rig.check()
+    assert rig.engine.network.lost_since is not None
+    monkeypatch.setattr("spero.core.engine.build_probe", lambda _spec: NotReady())
+    await rig.check()
+    assert rig.engine.network.lost_since is None
+
+
+async def test_only_a_reading_begun_during_this_cut_ends_it() -> None:
+    rig = Rig(_policy(["a"]))
+    await rig.check()
+    rig.cut()
+    await rig.check()
+    network = rig.engine.network
+    since = network.lost_since
+    assert since is not None
+    await network.answered("a", None)  # read before the cut
+    await network.answered("a", since - 1)  # read during an earlier cut
+    assert network.lost_since == since
+    await network.answered("a", since)
+    assert network.lost_since is None
+
+
+async def test_a_target_that_answers_before_the_references_are_asked_again() -> None:
+    """The usual end of a real cut: it is told as such."""
+    rig = Rig(_policy())
+    rig.engine.network.poll_s = 60
+    await rig.check()
+    rig.cut()
+    await rig.check()
+    rig.down.clear()
+    await rig.check()
+    [_, (event, target, detail)] = rig.alerts.got
+    assert (event, target, detail) == ("resolve", NETWORK, "back after 30 s")
+    rig.alerts.take()
+    rig.cut()
+    await rig.check()
+    assert rig.alerts.take() == [("fire", NETWORK)]  # still believed
+
+
+async def test_a_reading_begun_before_the_cut_does_not_end_it() -> None:
+    rig = Rig(_policy(["a", "b"]))
+    await rig.check()
+    rig.cut()
+    begun, slow = asyncio.Event(), asyncio.Event()
+    check = rig.engine.provider_factory
+
+    class Slow(ScriptedProvider):
+        async def run(self, *args: object, **kwargs: object) -> CommandResult:
+            begun.set()
+            await slow.wait()
+            return OK
+
+    rig.engine.provider_factory = lambda _: Slow(rig._answer)
+    late = asyncio.create_task(rig.engine.supervise(rig.engine.policy.targets[1]))
+    await begun.wait()
+    rig.engine.provider_factory = check
+    await rig.engine.supervise(rig.engine.policy.targets[0])
+    assert rig.engine.network.lost_since is not None
+    slow.set()
+    assert (await late).healthy
+    assert rig.engine.network.lost_since is not None
+    assert rig.alerts.take() == [("fire", NETWORK)]
+
+
+async def test_references_that_prove_nothing_give_no_second_look() -> None:
+    rig = Rig(_policy(["a"]))
+    rig.down = set(REFERENCES)
+    await rig.check()
+    rig.cut()
+    rig.asked.clear()
+    await rig.check()
+    assert rig.asked.count("a") == 1
+    assert rig.alerts.take() == [("fire", "a")]
+
+
+@pytest.mark.parametrize("references", [None, ["ref-3", "ref-4"]])
+async def test_a_reload_while_the_references_are_asked_loses_no_check(
+    references: list[str] | None,
+) -> None:
+    rig = Rig(_policy(["a"]))
+    await rig.check()
+    rig.cut()
+    asked, go = asyncio.Event(), asyncio.Event()
+
+    async def ask() -> bool:
+        asked.set()
+        await go.wait()
+        return False
+
+    for reference in rig.engine.network._references:
+        reference.ask = ask
+    task = asyncio.create_task(rig.engine.supervise(rig.engine.policy.targets[0]))
+    await asked.wait()
+    await rig.engine.apply_policy(_policy(["a"], references=references))
+    go.set()
+    assert not (await task).healthy
+    assert rig.alerts.take() == [("fire", "a")]
 
 
 async def test_a_reload_keeps_the_cut_unless_the_references_change() -> None:
