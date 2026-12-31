@@ -37,13 +37,14 @@ class SlackAlerter(Alerter):
 
     async def report(self, target: str, report: Report, *, recovered: bool = False) -> None:
         text = f"{brief(report)}\n{where_to_read(target)}"
-        # A summary can quote a log: escaped, it cannot mention people or hide a link.
-        text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         since = " (recovered since)" if recovered else ""
         await self._post(f":mag: *{target}*{since} ({report.status.value}): {text}")
 
     async def _post(self, text: str) -> bool:
         """Whether the message went through."""
+        # A detail can hold what a program or a web site answered, and a summary can quote
+        # a log: escaped, they cannot mention people or hide a link.
+        text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 answer = await client.post(self.url, json={"text": text})

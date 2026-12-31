@@ -62,6 +62,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   model refused the key or could not be reached. They print the reason and exit with 1.
 - Text in square brackets in an event no longer disappears from the event panel of
   `spero top`.
+- **Slack alerts**: the detail of a failure or of a recovery can no longer mention people
+  or hide a link. `&`, `<` and `>` are escaped, in the target name too.
 
 ## [0.7.0] - 2026-12-29
 

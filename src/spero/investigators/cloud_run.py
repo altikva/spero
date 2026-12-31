@@ -151,21 +151,20 @@ class _CloudRun:
         entries, complete = await self._search(" AND ".join(parts), args.entries)
         # In a thread: an entry can be large, and masking it takes a while.
         lines = await asyncio.to_thread(lambda: [_entry(e) for e in reversed(entries)])
-        if not complete:
-            lines.insert(
-                0,
-                "The search did not finish: older entries that match may exist. "
-                "Read again with a shorter window.",
+        if not entries and args.min_severity == "DEFAULT":
+            lines.append("no entry found, at any severity")
+        elif not entries:
+            lines.append(
+                f"no entry found at {args.min_severity} or above. This does not mean that nothing "
+                "went wrong: entries without a severity, such as a printed stack trace, are not "
+                "counted here. Read again with min_severity DEFAULT."
             )
-        if entries:
-            return "\n".join(lines)
-        if args.min_severity == "DEFAULT":
-            return "\n".join([*lines, "no entry found, at any severity"])
-        lines.append(
-            f"no entry found at {args.min_severity} or above. This does not mean that nothing "
-            "went wrong: entries without a severity, such as a printed stack trace, are not "
-            "counted here. Read again with min_severity DEFAULT."
-        )
+        if not complete:
+            # Last: a text that is too long loses its beginning.
+            lines.append(
+                "The search did not finish: older entries that match may exist. "
+                "Read again with a shorter window."
+            )
         return "\n".join(lines)
 
     async def _search(self, query: str, wanted: int) -> tuple[list[dict[str, Any]], bool]:
