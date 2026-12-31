@@ -242,6 +242,14 @@ A channel also receives the summary of an [investigation](#investigations)'s rep
 at 1,000 characters and without web addresses (`"event": "report"` on the webhook). The
 excerpts, the probable cause and the next step stay in Spero.
 
+When the channel does not take an alert, Spero tries again after 5 seconds, then less and
+less often, down to once a minute, until it goes through. The alert then says when the
+failure began. If the target recovered meanwhile, one message tells both. The events say
+once that the alert was not sent, and once that it was. What waits is held in memory:
+`run`, `watch` and `serve` try one last time for 2 seconds when they stop, then log what is
+lost. Nobody is told anything while the channel cannot be reached, for instance because the
+machine running Spero has no network: only something outside that machine can notice.
+
 ### When a target cannot be read
 
 A check can fail to be made: a missing tool, an expired token, a host or a cluster that

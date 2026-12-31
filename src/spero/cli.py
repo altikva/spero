@@ -257,6 +257,7 @@ async def _run_once(policy_obj: object, *, ai_approve: bool, store: bool) -> Non
     )
     outcomes = await engine.run_cycle()
     _render_outcomes(outcomes)
+    await engine.outbox.close()
     await engine.store_last(store_engine, timeout=None)
     engine.report_lost()
 

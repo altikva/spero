@@ -296,6 +296,7 @@ async def watch(
             await engine.close_investigations()
             if owned is not None:
                 await owned.close()
+            await engine.outbox.close()
         finally:  # last, so that it includes how the owned processes ended
             await engine.store_last(store_engine)
             engine.report_lost()
