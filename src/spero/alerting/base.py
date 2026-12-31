@@ -11,14 +11,18 @@
 An alert opens once per failing target and closes when the target recovers. The
 alerter keeps no state of its own: the engine tracks which alerts are open.
 
-``fire`` and ``resolve`` answer False when the message did not go through, for callers
-that try again. Any other answer means there is nothing to try again.
+``fire``, ``unread`` and ``resolve`` say whether the message went through, for callers that
+try again. False, or an exception, means that it surely did not arrive: it is tried again
+for as long as it takes. A :class:`Delivery` can also say that nobody knows, which bounds
+the number of tries, and why. Any other answer means there is nothing to try again.
+Whatever the answer holds is logged: never put the address of the channel in it.
 """
 
 from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
 from spero.investigators.base import Report
 
@@ -58,12 +62,29 @@ def where_to_read(target: str) -> str:
     return f"Full report: spero investigations {target}"
 
 
+@dataclass(slots=True, frozen=True)
+class Delivery:
+    """What became of a message. ``sent`` is None when it left and no clear answer came."""
+
+    sent: bool | None
+    why: str = ""
+
+
+def delivery(answer: Delivery | bool | None) -> Delivery:
+    """The answer of any channel as a :class:`Delivery`."""
+    if isinstance(answer, Delivery):
+        return answer
+    if answer is False:
+        return Delivery(False, "refused or not answered")
+    return Delivery(True)
+
+
 class Alerter(ABC):
     @abstractmethod
-    async def fire(self, target: str, detail: str) -> bool | None:
+    async def fire(self, target: str, detail: str) -> Delivery | bool | None:
         """A target just transitioned to unhealthy."""
 
-    async def unread(self, target: str, detail: str) -> bool | None:
+    async def unread(self, target: str, detail: str) -> Delivery | bool | None:
         """A target can no longer be read: nobody knows whether it is healthy.
 
         ``resolve`` follows when it reads healthy again, ``fire`` when it reads
@@ -72,7 +93,7 @@ class Alerter(ABC):
         return await self.fire(target, f"could not be read: {detail}")
 
     @abstractmethod
-    async def resolve(self, target: str, detail: str) -> bool | None:
+    async def resolve(self, target: str, detail: str) -> Delivery | bool | None:
         """A target that was unhealthy, or could not be read, is healthy again."""
 
     async def report(self, target: str, report: Report, *, recovered: bool = False) -> None:
@@ -87,11 +108,11 @@ class Alerter(ABC):
 class NullAlerter(Alerter):
     """Does nothing. The default when no channel is configured."""
 
-    async def fire(self, target: str, detail: str) -> bool | None:
+    async def fire(self, target: str, detail: str) -> Delivery | bool | None:
         return None
 
-    async def unread(self, target: str, detail: str) -> bool | None:
+    async def unread(self, target: str, detail: str) -> Delivery | bool | None:
         return None
 
-    async def resolve(self, target: str, detail: str) -> bool | None:
+    async def resolve(self, target: str, detail: str) -> Delivery | bool | None:
         return None

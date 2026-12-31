@@ -72,10 +72,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Text in square brackets in an event no longer disappears from the event panel of
   `spero top`.
 - **An alert that the channel did not take is no longer lost.** It is tried again until it
-  goes through, and says when the failure began. A failure that ended meanwhile is told
+  goes through, and says when the failure began. When it may have arrived (no answer in
+  time, or a redirection), it is sent 3 times at most. The log gives the HTTP code. A failure that ended meanwhile is told
   with its recovery, in one message. Until now the alert was held as sent, and only the
   recovery was ever received. A channel that raises an error, such as e-mail, no longer
-  keeps a remediation from running at that check.
+  keeps a remediation from running at that check, and an e-mail server that says nothing is
+  no longer waited for without end (`timeout`, 10 seconds).
 - **Slack alerts**: the detail of a failure or of a recovery can no longer mention people
   or hide a link. `&`, `<` and `>` are escaped, in the target name too.
 - **Events said to be lost although they were stored**: when a stop gave up while the

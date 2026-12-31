@@ -18,8 +18,11 @@ import smtplib
 from collections.abc import Sequence
 from email.message import EmailMessage
 
-from spero.alerting.base import Alerter, brief, where_to_read
+from spero.alerting.base import Alerter, Delivery, brief, where_to_read
 from spero.investigators.base import Report
+
+# For each exchange with the server: a silent one must not hold the other alerts.
+DEFAULT_TIMEOUT = 10.0
 
 
 class EmailAlerter(Alerter):
@@ -34,6 +37,7 @@ class EmailAlerter(Alerter):
         use_tls: bool = False,
         username: str | None = None,
         password: str | None = None,
+        timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
         self.host = host
         self.port = port
@@ -45,15 +49,16 @@ class EmailAlerter(Alerter):
         self.use_tls = use_tls
         self.username = username
         self.password = password
+        self.timeout = timeout
 
-    async def fire(self, target: str, detail: str) -> None:
-        await self._send(f"ALERT {target}", f"{target} is unhealthy: {detail}")
+    async def fire(self, target: str, detail: str) -> Delivery:
+        return await self._send(f"ALERT {target}", f"{target} is unhealthy: {detail}")
 
-    async def unread(self, target: str, detail: str) -> None:
-        await self._send(f"NOT READ {target}", f"{target} could not be read: {detail}")
+    async def unread(self, target: str, detail: str) -> Delivery:
+        return await self._send(f"NOT READ {target}", f"{target} could not be read: {detail}")
 
-    async def resolve(self, target: str, detail: str) -> None:
-        await self._send(f"RESOLVED {target}", f"{target} recovered: {detail}")
+    async def resolve(self, target: str, detail: str) -> Delivery:
+        return await self._send(f"RESOLVED {target}", f"{target} recovered: {detail}")
 
     async def report(self, target: str, report: Report, *, recovered: bool = False) -> None:
         since = " (recovered since)" if recovered else ""
@@ -62,18 +67,29 @@ class EmailAlerter(Alerter):
             f"{target}{since}: {report.status.value}\n\n{brief(report)}\n\n{where_to_read(target)}",
         )
 
-    async def _send(self, subject: str, body: str) -> None:
+    async def _send(self, subject: str, body: str) -> Delivery:
         msg = EmailMessage()
         msg["Subject"] = f"{self.subject_prefix} {subject}"
         msg["From"] = self.sender
         msg["To"] = ", ".join(self.recipients)
         msg.set_content(body)
-        await asyncio.to_thread(self._send_sync, msg)
+        return await asyncio.to_thread(self._send_sync, msg)
 
-    def _send_sync(self, msg: EmailMessage) -> None:
-        with smtplib.SMTP(self.host, self.port) as smtp:
-            if self.use_tls:
-                smtp.starttls()
-            if self.username is not None and self.password is not None:
-                smtp.login(self.username, self.password)
-            smtp.send_message(msg)
+    def _send_sync(self, msg: EmailMessage) -> Delivery:
+        sent: bool | None = False  # None once the server may have the message
+        try:
+            with smtplib.SMTP(self.host, self.port, timeout=self.timeout) as smtp:
+                if self.use_tls:
+                    smtp.starttls()
+                if self.username is not None and self.password is not None:
+                    smtp.login(self.username, self.password)
+                sent = None
+                smtp.send_message(msg)
+                sent = True
+        except smtplib.SMTPResponseException as exc:
+            return Delivery(sent or False, f"SMTP {exc.smtp_code}")
+        except (smtplib.SMTPRecipientsRefused, smtplib.SMTPNotSupportedError) as exc:
+            return Delivery(False, type(exc).__name__)
+        except OSError as exc:  # a lost connection included
+            return Delivery(sent, type(exc).__name__)
+        return Delivery(True)

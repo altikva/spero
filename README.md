@@ -243,11 +243,19 @@ at 1,000 characters and without web addresses (`"event": "report"` on the webhoo
 excerpts, the probable cause and the next step stay in Spero.
 
 When the channel does not take an alert, Spero tries again after 5 seconds, then less and
-less often, down to once a minute, until it goes through. The alert then says when the
-failure began. If the target recovered meanwhile, one message tells both. The events say
-once that the alert was not sent, and once that it was. What waits is held in memory:
-`run`, `watch` and `serve` try one last time for 2 seconds when they stop, then log what is
-lost. Nobody is told anything while the channel cannot be reached, for instance because the
+less often, down to once a minute:
+
+- **It surely did not arrive** (no connection, or an answer in 4xx or 5xx): Spero tries
+  until it goes through. The alert then says when the failure began. If the target
+  recovered meanwhile, one message tells both.
+- **It may have arrived** (no answer in time, a connection cut after the message left, a
+  redirection, which Spero does not follow): it is sent 3 times at most, and can thus be
+  received up to 3 times. Give the final address of your receiver, and make it answer
+  within 5 seconds.
+
+The events and the log say once that an alert was not sent or may not have arrived, with
+the HTTP code, and once what became of it. What waits is held in memory: `run`, `watch` and
+`serve` try one last time for 2 seconds when they stop, then log what is not confirmed. Nobody is told anything while the channel cannot be reached, for instance because the
 machine running Spero has no network: only something outside that machine can notice.
 
 ### When a target cannot be read
