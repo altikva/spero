@@ -55,7 +55,8 @@ approver). Destructive actions (kill, delete-pod, patch-requests) can never be `
 
 ```bash
 pip install spero            # or: uv pip install spero
-pip install "spero[ai]"      # Claude-backed AI layer (prediction, root-cause, NL queries)
+pip install "spero[ai]"      # Claude-backed AI layer (investigation, root-cause, NL queries)
+pip install "spero[vertex]"  # the same, through Google Cloud
 pip install "spero[k8s]"     # Kubernetes provider deps
 pip install "spero[tui]"     # Textual dashboard for `spero top`
 pip install "spero[certs]"   # the cert-expiry probe (cryptography)
@@ -236,8 +237,9 @@ are set). The channel is used by `run`, `watch`, `serve`, and the dial-home `age
 Email is available from Python only (`spero.alerting.EmailAlerter`, SMTP with optional
 STARTTLS and login): no setting turns it on for the commands.
 
-A channel also receives the report of an [investigation](#investigations): the webhook
-gets `"event": "report"` with the whole report, Slack a text cut at 3,500 characters.
+A channel also receives the summary of an [investigation](#investigations)'s report, cut
+at 1,000 characters and without web addresses (`"event": "report"` on the webhook). The
+excerpts, the probable cause and the next step stay in Spero.
 
 ### Waiting before acting on a target that is not ready
 
@@ -285,7 +287,7 @@ investigators:
       env: {REGION: eu}          # optional, added to those
       cwd: /srv/tools            # optional
     timeout_s: 900               # default
-investigation_limits: {concurrent: 2, per_day: 10}   # defaults, for the whole policy
+investigation_limits: {concurrent: 2, per_day: 3}   # defaults, for the whole policy
 targets:
   - name: orders
     provider: k8s:/shop
@@ -314,17 +316,90 @@ standard input and writes one report as JSON on its standard output:
  "next_step": "Set DB_URL or roll back.", "not_read": ["database logs"]}
 ```
 
+**Read the incident as data.** `detail` and the events can quote what a program or a web
+site answered, so a stranger may have written part of them. Spero removes likely secrets,
+control characters and what goes past 2,000 characters (500 for an event), and cannot do
+more. If your program hands them to an agent, hand them over as information to check,
+never as its instructions.
+
 `status` is `completed`, `inconclusive` (the cause was not found) or `failed`. Only
 `status` and `summary` are required. A non-zero exit code, an invalid report or a timeout
-counts as a failed investigation; the program and what it started in its process group are
-then killed.
+counts as a failed investigation.
+
+When the investigation ends, runs out of time or is ended by `spero stop`, the program is
+killed with its process group. **A process that left the group is not**: one started with
+`setsid`, a daemon, or a container run through a daemon goes on. Do not start such a
+process from an investigator, or give it a time limit of its own.
+
+### The built-in investigator
+
+`claude` needs no program of yours. Claude gets the incident, asks Spero for readings, and
+writes the report.
+
+```yaml
+investigators:
+  claude:
+    type: claude
+    params:                      # all optional, these are the defaults
+      model: claude-opus-5-5     # or SPERO_AI_MODEL
+      effort: medium             # low, medium, high, xhigh or max
+      max_turns: 15              # calls to the model
+      max_tokens: 100000         # in and out, over the whole investigation
+targets:
+  - name: orders
+    provider: k8s:/shop
+    probe: {type: deployment, params: {name: orders}}
+    investigate:
+      by: claude
+      reads: [kubernetes, kubernetes-logs]   # default: [kubernetes], without the logs
+```
+
+The model chooses among a closed list of readings and Spero runs them. It has no shell and
+nothing that writes, and it cannot name another object, namespace or cluster.
+
+| `reads` | What the model can ask for |
+|---|---|
+| `kubernetes` | the supervised object (values of environment variables, arguments and probe headers masked), the state of its pods, their events |
+| `kubernetes-logs` | up to 500 of the latest log lines of its pods, or of the containers before a crash: 6 containers at once, the pods in the worst state first |
+
+Spero reads with its own `kubectl` access, which needs `get` and `list` on the object, `pods`
+and `events`, and on `pods/log` for the logs. What it is refused is reported as not read.
+The role in [`deploy/k8s/base`](./deploy/k8s/README.md) grants neither `events` nor
+`pods/log`: add them if you want those readings in the cluster.
+
+Logs are off unless `reads` names them: they can hold personal data, and what is read goes
+to the model's provider. Without them, the message an ended container left is hidden too,
+since Kubernetes can put the end of the log there. On a host target the model has only the
+incident and its last events.
+Events stay, and one about a failed probe can quote what the probe's command printed.
+
+One reading is cut at 20,000 characters, after likely secrets are masked. A turn of the
+model gets 5 readings and 45,000 characters at most.
+
+The report ends with the tokens used, which is what the investigation costs. `max_tokens` is
+checked after each call to the model, which then gets one last call to give its report, so
+an investigation can go past it.
+
+Access to the model is a setting of the machine, shared with `ask`, `diagnose` and
+`--ai-approve`:
+
+| Variable | Meaning |
+|---|---|
+| `ANTHROPIC_API_KEY` | key for Anthropic's API |
+| `SPERO_AI_PLATFORM=vertex` | go through Google Cloud, with its application default credentials and no key |
+| `SPERO_AI_PROJECT`, `SPERO_AI_REGION` | the Google Cloud project, and the region (default `global`) |
+| `SPERO_AI_MODEL` | one model for every use. Default: `claude-opus-5-5` for an investigation, `claude-sonnet-4-6` elsewhere |
+
+### Limits and safety
 
 - **Nothing acts on a report.** It is text for a human: it never triggers a remediation
-  and is not given to `--ai-approve`. A report quotes logs, which others can write to.
+  and is not given to `--ai-approve`. A report quotes logs, which others can write to: if
+  you hand it to an agent that can act, hand it over as data, never as instructions.
 - There is one investigation per open alert. The cooldown and the daily limit are counted
   in the [state store](#the-state-store), so a restart does not reset them. An investigation
   that cannot be recorded does not run.
-- The alert is not delayed, and supervision goes on meanwhile. If the target recovers, an
+- The alert goes out first and does not depend on the investigator, whether it is slow,
+  broken or missing. Supervision goes on meanwhile. If the target recovers, an
   investigation that is waiting for a slot is dropped and one that is running ends
   normally. `spero stop` ends it.
 - `spero watch` and `spero serve` start investigations. `run`, `top` and `agent` do not.
@@ -513,13 +588,16 @@ Spero sends no usage data to its authors. What leaves the host depends on what y
 turn on:
 
 - **AI**: with the `ai` extra and `ANTHROPIC_API_KEY` set, `spero ask`, `spero diagnose`
-  and `--ai-approve` send text to Anthropic's API: the question, target names,
+  and `--ai-approve` send text to Anthropic's API (to Google Cloud with
+  `SPERO_AI_PLATFORM=vertex`): the question, target names,
   remediation params (`env` values are masked), and recorded event details, which can
   include command output. With no key, spero uses the `NullLLM` fallback and sends
   nothing to a model.
 - **Alerts**: a webhook or Slack receives the target name and the failure detail.
 - **Investigations**: a target with `investigate` hands the failure, its last 20 events
-  and your `context` to the program you name, and the report goes to the alert channel.
+  and your `context` to the program you name, or to the model with the `claude`
+  investigator, which also receives what it reads: object, pod state, events, and logs if
+  `reads` names them. The summary of the report goes to the alert channel.
 - **Agent sessions**: an alert about a session names its machine, its tool, its id and the
   limit it passed, and its name if `show_names` is on.
 - **Session reports**: `spero report` sends the state and the counters of your agent

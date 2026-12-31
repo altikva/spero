@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import httpx
 
-from spero.alerting.base import Alerter
+from spero.alerting.base import Alerter, brief
 from spero.investigators.base import Report
 
 # A bounded timeout so a hung endpoint can never stall a supervision cycle.
@@ -40,9 +40,9 @@ class WebhookAlerter(Alerter):
             {
                 "event": "report",
                 "target": target,
-                "detail": report.summary,
+                "detail": brief(report),
+                "status": report.status.value,
                 "recovered": recovered,
-                "report": report.model_dump(mode="json"),
             }
         )
 

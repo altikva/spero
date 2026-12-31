@@ -19,10 +19,14 @@ from spero.investigators.base import (
     Investigator,
     Report,
     ReportStatus,
+    Usage,
 )
+from spero.investigators.claude import ClaudeInvestigator
 from spero.investigators.command import CommandInvestigator
 
-INVESTIGATORS: dict[str, type[Investigator]] = {cls.type: cls for cls in (CommandInvestigator,)}
+INVESTIGATORS: dict[str, type[Investigator]] = {
+    cls.type: cls for cls in (ClaudeInvestigator, CommandInvestigator)
+}
 
 
 def build_investigator(spec: InvestigatorSpec) -> Investigator:
@@ -41,6 +45,7 @@ def build_investigator(spec: InvestigatorSpec) -> Investigator:
 
 __all__ = [
     "INVESTIGATORS",
+    "ClaudeInvestigator",
     "CommandInvestigator",
     "Evidence",
     "Incident",
@@ -49,5 +54,6 @@ __all__ = [
     "Investigator",
     "Report",
     "ReportStatus",
+    "Usage",
     "build_investigator",
 ]

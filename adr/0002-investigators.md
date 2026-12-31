@@ -31,8 +31,8 @@ documents, the same for every investigator, declared once in the policy and name
 the targets that want one.
 
 1. `command` runs an external program: incident on stdin, report on stdout.
-2. A built-in investigator, backed by a model that chooses among a closed list of
-   reads, comes next behind the same contract.
+2. `claude` is built in: a model chooses among a closed list of reads that Spero runs,
+   and submits the same report.
 
 A report is text for a human. No remediation depends on it, and it is not given to the
 AI approver.
@@ -47,12 +47,21 @@ AI approver.
   the same documents.
 - **Limits in the store.** An investigation can cost money. A Spero that restarts in a
   loop must not start counting again from zero, so each one is recorded before it runs.
+- **Spero runs the reads.** The model sends a read's name and a few bounded arguments.
+  The policy fixes the target, so a hostile log line cannot make it read another service.
+- **The Messages API rather than a hosted agent.** The reads have to run where Spero's
+  credentials are, and the same code has to work through Google Cloud.
 - **Beside supervision.** Alerts go out first, and a slow investigator delays no probe.
 
 ## Consequences
 
+- `investigate.reads` is refused on an external program, since Spero could not enforce it.
 - An external program has the rights of the account that runs it. Spero controls its
-  environment and its duration, nothing else.
+  environment and its duration, nothing else. It kills the program's process group; a
+  process that left the group goes on, and only a container of its own would prevent it.
+- An alert channel gets the summary of a report, without web addresses. The excerpts stay
+  in Spero, since a channel is read by more people than the logs they come from.
+- Logs are read only when the target asks for them: they go to the model's provider.
 - Fields can be added to both documents without a new version, since unknown ones are
   ignored. Removing one or changing its meaning needs `version: 2`.
 - `spero agent` does not investigate for now: its policy can come from the owner, and

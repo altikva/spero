@@ -19,8 +19,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **Investigations**: a target can name an investigator with `investigate`. When an
-  alert opens, `spero watch` and `spero serve` hand it the failure and send its report
-  to the alert channel. The first type, `command`, runs a program of yours that reads
+  alert opens, `spero watch` and `spero serve` hand it the failure and send the summary
+  of its report to the alert channel. The first type, `command`, runs a program of yours that reads
   JSON and writes JSON. Limits: one per open alert, a cooldown per target, a number at
   a time and per day. A report never triggers a remediation. New commands
   `spero investigate` and `spero investigations`, new route `GET /investigations`, new
@@ -37,6 +37,22 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Codex needs one hook, printed by `spero report --codex-hook`. `machine_silent_s` in the
   `sessions` block gives one alert when a machine stops reporting. An alert about a
   session that the channel did not take is sent again, five times at most.
+
+- **Built-in investigator**: the `claude` type. Claude chooses among read-only readings
+  of the supervised Kubernetes object, its pods and their events, and writes the report,
+  which says how many tokens it took. Pod logs are read only when the target names them in
+  `investigate.reads`.
+- Claude can be reached through Google Cloud: `SPERO_AI_PLATFORM=vertex`,
+  `SPERO_AI_PROJECT` and the `vertex` extra. This applies to every AI command.
+- `SPERO_AI_MODEL` sets the model of every AI command and of the investigator. Without it,
+  `ask`, `diagnose` and `--ai-approve` keep the model they had.
+
+### Changed
+
+- Redaction recognizes more secrets: quoted keys as in JSON, keys with a prefix such as
+  `DB_PASSWORD`, passwords in a URL, command line options, Basic credentials and whole
+  private keys.
+- The `ai` extra needs `anthropic` 2.25 or later.
 
 ### Fixed
 

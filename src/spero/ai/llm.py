@@ -14,9 +14,16 @@ The rest of the AI layer depends only on the ``LLMClient`` protocol, so it runs
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
+from spero.config import settings
+
+if TYPE_CHECKING:
+    from anthropic import AsyncAnthropic, AsyncAnthropicVertex
 
 DEFAULT_MODEL = "claude-sonnet-4-6"
+# Room for the model's reasoning as well as its answer: both count.
+MAX_TOKENS = 16_000
 
 
 class LLMError(Exception):
@@ -41,6 +48,29 @@ class NullLLM:
         return ""
 
 
+def make_client(
+    *, timeout: float, max_retries: int, api_key: str | None = None
+) -> AsyncAnthropic | AsyncAnthropicVertex:
+    """The client for the platform set by ``SPERO_AI_PLATFORM``.
+
+    Raises ImportError when the ``ai`` or ``vertex`` extra is missing.
+    """
+    import anthropic  # imported lazily so the dependency stays optional
+
+    if settings.ai_platform == "vertex":
+        import google.auth  # noqa: F401  # what the `vertex` extra brings
+
+        if not settings.ai_project:
+            raise LLMError("SPERO_AI_PLATFORM=vertex needs SPERO_AI_PROJECT")
+        return anthropic.AsyncAnthropicVertex(
+            project_id=settings.ai_project,
+            region=settings.ai_region,
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+    return anthropic.AsyncAnthropic(api_key=api_key, timeout=timeout, max_retries=max_retries)
+
+
 def explain(exc: Exception) -> str:
     """One line on why a call to the model failed."""
     status = getattr(exc, "status_code", None)
@@ -53,20 +83,19 @@ def explain(exc: Exception) -> str:
 
 
 class AnthropicLLM:
-    """Claude backend. Requires the ``ai`` extra (``pip install spero[ai]``) and a key."""
+    """Claude backend. Requires the ``ai`` extra (``pip install spero[ai]``) and a key,
+    or the ``vertex`` extra and Google Cloud credentials."""
 
-    def __init__(self, *, model: str = DEFAULT_MODEL, api_key: str | None = None) -> None:
-        import anthropic  # imported lazily so the dependency stays optional
-
+    def __init__(self, *, model: str | None = None, api_key: str | None = None) -> None:
         # Bounded so a slow/hung API call can't stall a supervision tick.
-        self._client = anthropic.AsyncAnthropic(api_key=api_key, timeout=30.0, max_retries=1)
-        self.model = model
+        self._client = make_client(timeout=60.0, max_retries=1, api_key=api_key)
+        self.model = model or settings.ai_model or DEFAULT_MODEL
 
     async def complete(self, prompt: str, *, system: str | None = None) -> str:
         try:
             message = await self._client.messages.create(
                 model=self.model,
-                max_tokens=1024,
+                max_tokens=MAX_TOKENS,
                 system=system or "You are an SRE assistant for the Spero supervision agent.",
                 messages=[{"role": "user", "content": prompt}],
             )

@@ -18,7 +18,7 @@ import smtplib
 from collections.abc import Sequence
 from email.message import EmailMessage
 
-from spero.alerting.base import Alerter
+from spero.alerting.base import Alerter, brief, where_to_read
 from spero.investigators.base import Report
 
 
@@ -54,7 +54,10 @@ class EmailAlerter(Alerter):
 
     async def report(self, target: str, report: Report, *, recovered: bool = False) -> None:
         since = " (recovered since)" if recovered else ""
-        await self._send(f"REPORT {target}", f"{target}{since}\n\n{report.as_text()}")
+        await self._send(
+            f"REPORT {target}",
+            f"{target}{since}: {report.status.value}\n\n{brief(report)}\n\n{where_to_read(target)}",
+        )
 
     async def _send(self, subject: str, body: str) -> None:
         msg = EmailMessage()

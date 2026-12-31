@@ -548,6 +548,7 @@ async def _investigate_once(
     report = await run_investigation(
         build_investigator(spec),
         incident,
+        tp,
         timeout=spec.timeout_s,
         redact=settings.redact_investigations,
     )
@@ -896,14 +897,18 @@ def _answer(question: Coroutine[object, object, str]) -> str:
 
 
 def _llm() -> LLMClient:
-    """Use Claude when a key and the optional dep are present, else the no-op model."""
-    if os.environ.get("ANTHROPIC_API_KEY"):
+    """Use Claude when it is configured and the optional dep is present, else the no-op model."""
+    if os.environ.get("ANTHROPIC_API_KEY") or settings.ai_platform == "vertex":
         try:
             from spero.ai import AnthropicLLM
 
             return AnthropicLLM()
         except ImportError:
-            console.print("[dim]anthropic not installed; falling back to NullLLM[/]")
+            extra = "vertex" if settings.ai_platform == "vertex" else "ai"
+            err_console.print(f"no model used: pip install 'spero[{extra}]'", markup=False)
+        except LLMError as exc:
+            typer.echo(f"spero: {exc}", err=True)
+            raise typer.Exit(1) from None
     return NullLLM()
 
 

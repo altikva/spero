@@ -95,12 +95,19 @@ def iso(when: float) -> str:
 
 
 async def run_investigation(
-    investigator: Investigator, incident: Incident, *, timeout: float, redact: bool = True
+    investigator: Investigator,
+    incident: Incident,
+    target: TargetPolicy,
+    *,
+    timeout: float,
+    redact: bool = True,
 ) -> Report:
     """One investigation, start to end. A failure comes back as a failed report."""
     if redact:
         incident = incident.redacted()
+    incident = incident.bounded()
     try:
+        investigator.attach(target, redact=redact)
         report = await asyncio.wait_for(investigator.investigate(incident), timeout)
     except TimeoutError:
         report = Report.failure(f"no report after {timeout:g} s")
@@ -203,6 +210,7 @@ class Investigations:
             report = await run_investigation(
                 self.build(job.spec),
                 job.incident,
+                job.target,
                 timeout=job.spec.timeout_s,
                 redact=self.redact,
             )

@@ -46,7 +46,9 @@ k8s = ["kubernetes>=31.0"]
 # X.509 parsing for the cert-expiry probe (imported lazily so it stays optional)
 certs = ["cryptography>=50.0.0"]
 # Phase 3 — AI layer: predictive, root-cause, NL interface
-ai = ["anthropic>=0.69", "rank-bm25>=0.2"]
+ai = ["anthropic>=2.25", "rank-bm25>=0.2"]
+# The same model through Google Cloud, with its credentials instead of an API key
+vertex = ["anthropic[vertex]>=2.25", "rank-bm25>=0.2"]
 # Phase 3 — expose Spero to agents over MCP
 mcp = ["fastmcp>=4.2.10,<5"]   # first 4.x release with the latest security fixes
 # Rich interactive `spero top` (mouse, row selection, scrollback). Falls back to a
