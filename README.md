@@ -430,6 +430,10 @@ process from an investigator, or give it a time limit of its own.
 
 ### The built-in investigator
 
+> **Experimental, not tried with the real model yet.** Its tests run against a stand-in for
+> the model. For Cloud Run, the reading of logs, the log view and the custom role described
+> below have not been tried on a real project either.
+
 `claude` needs no program of yours. Claude gets the incident, asks Spero for readings, and
 writes the report.
 
@@ -532,6 +536,44 @@ What was read, logs included, goes to that region. `global` does not say where i
 processed: name a region, or `eu` or `us`, if your data has to stay somewhere, and check
 that the model is offered there.
 
+### What an investigation sends and keeps
+
+Investigations are off by default. Without `investigate` on a target, none starts and
+nothing is sent, even with a key for the model.
+
+- **What leaves, and to whom.** The investigator you name gets the incident: the target's
+  name, its provider and probe type, the failure, the last 20 events and your `context`.
+  `command` hands it to your program on this machine. `claude` sends it to Anthropic, or to
+  Google Cloud with `SPERO_AI_PLATFORM=vertex`, with every reading the model asks for. The
+  summary of the report, 1,000 characters at most, then goes to the alert channel.
+- **What is masked.** In the failure, the events, the readings and the report: private keys,
+  JSON web tokens, `Authorization` credentials, passwords in a URL, what follows a name such
+  as `password`, `token` or `api_key`, AWS key identifiers, e-mail addresses, and long
+  hexadecimal or base64 strings.
+- **What may not be.** The target's name, its provider and `context` are never masked. The
+  masking goes by shape, so it misses a secret that looks like an ordinary word, and it does
+  not look for people's names, phone numbers, customer numbers or, outside Cloud Run, IP
+  addresses. `SPERO_REDACT_INVESTIGATIONS=0` turns it off.
+- **What the store keeps.** The `investigation` table has the target, the investigator, the
+  dates and the whole report, with the lines it quotes as evidence. The readings themselves
+  are not stored. With `watch`, the `events` table says when each one started and the
+  beginning of its summary. It also has the details of the failures, as every target does,
+  and those are not masked there. What the provider of the model keeps depends on your
+  contract with it.
+- **How to erase it.** Spero never deletes these rows. On the default SQLite store:
+
+  ```bash
+  sqlite3 spero.db "DELETE FROM investigation WHERE started_at < '2027-01-01';
+                    DELETE FROM events WHERE created_at < '2027-01-01'; VACUUM;"
+  ```
+
+  The second line erases every event before that date, not only those of investigations.
+  Keep the last day, or the longest cooldown if it is longer: the limits are counted from
+  the rows of `investigation`.
+
+Logs can hold data about your own customers. Before you turn them on, check that you may
+send that data, your contract with the provider of the model, and the country it goes to.
+
 ### Limits and safety
 
 - **Nothing acts on a report.** It is text for a human: it never triggers a remediation
@@ -548,9 +590,6 @@ that the model is offered there.
   When `serve` cannot write the default store, the limits are kept in memory only.
 - `spero investigate <target>` asks for one now, past the limits, and prints it.
   `spero investigations [target]` and `GET /investigations` show the latest ones.
-- Likely secrets are removed from the incident details and from the report. This is
-  best-effort, like [redaction](#data-egress-and-privacy) elsewhere;
-  `SPERO_REDACT_INVESTIGATIONS=0` turns it off. `context` is not touched.
 
 ## Agent sessions
 
@@ -676,6 +715,34 @@ It sends states, dates and counters, and the name of the folder a session works 
   `.claude.json`, which holds more than that, and nothing else in it is kept. For Codex it
   is the folder.
 
+### What the sessions send and keep
+
+Sessions are off by default. `spero serve` takes no report without a `sessions` block and a
+token, and a machine sends nothing until you run `spero report` on it.
+
+- **What leaves, and to whom.** `spero report` sends to the `spero serve` you name, and to
+  nobody else, for each session: its identifier, its tool, its state, since when and
+  what it waits for, the number of its account, the context and memory it uses, and the name
+  of its folder. An alert then sends to the alert channel the machine, the tool, the
+  identifier or the account's number, and the limit passed, with the folder's name only if
+  `show_names` is on.
+- **What is masked.** Nothing: there is no free text to mask. A folder's name goes as it is,
+  apart from the characters a name does not accept, and it can tell a customer or a project:
+  `--no-names` leaves it out. Over plain `http` to another machine, the token and the report
+  travel unencrypted.
+- **What the store keeps.** One row per session with its last known state, not its history,
+  the name of each machine with the hash of its token and its last report, and the open
+  alerts. The `events` table gets nothing.
+- **How to erase it.** `serve` deletes a session `keep_ended_h` hours after its end, 24 by
+  default. A machine that no longer reports keeps its last list until
+  `spero token revoke <machine>`, which deletes the machine and its sessions at once.
+- **On the reporting machine**, `~/.local/state/spero` holds hashes of its accounts and, with
+  the Codex hook, a key and the times and hashed commands of the permissions asked. Delete
+  the folder to erase them: the accounts are then numbered afresh.
+
+It follows programs and is not made to evaluate people. If a machine is used by someone
+else, such as an employee, tell them about it as your local law requires.
+
 CI runs both tools every day in their latest version, on a fake model, to notice when these
 files change (`trials/agent_trial.py`).
 
@@ -741,15 +808,12 @@ turn on:
   and your `context` to the program you name, or to the model with the `claude`
   investigator, which also receives what it reads: object, pod state, events, logs if
   `reads` names them, and the Cloud Run readings you allow. The summary of the report goes
-  to the alert channel. Logs can hold data about your own customers: before you turn them
-  on, check that you may send that data, your contract with the provider of the model, and
-  the country it goes to.
+  to the alert channel. [In detail](#what-an-investigation-sends-and-keeps).
 - **Agent sessions**: an alert about a session names its machine, its tool, its id and the
   limit it passed, and its name if `show_names` is on.
 - **Session reports**: `spero report` sends the state and the counters of your agent
-  sessions, and the names of their folders, to the address you give it. It follows programs
-  and is not made to evaluate people. If a machine is used by someone else, such as an
-  employee, tell them about it as your local law requires.
+  sessions, and the names of their folders, to the address you give it.
+  [In detail](#what-the-sessions-send-and-keep).
 - **Fleet**: `spero agent` sends its status and its events to the owner you name.
 - **API pages**: `/docs` and `/redoc`, served by `spero serve` and `spero owner`, make
   the browser that opens them load files from third parties (jsDelivr, the FastAPI
