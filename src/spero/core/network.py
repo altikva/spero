@@ -16,6 +16,9 @@ and one alert says that the network is lost.
 A mistake in the policy must never hide an outage. A reference point is only believed
 silent if it answered shortly before: a wrong command or a host long gone proves
 nothing. Without two such points, failures are reported as usual.
+
+A target that answers proves that the network works, whatever the reference points say.
+It ends the loss, and their silence is not believed again before two of them answer.
 """
 
 from __future__ import annotations
@@ -24,10 +27,11 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
+from enum import Enum
 from typing import TypeVar
 
 from spero.alerting.outbox import Outbox
-from spero.core.models import NetworkSpec, Policy, TargetPolicy
+from spero.core.models import NetworkSpec, Policy, ProbeSpec, TargetPolicy
 from spero.core.sessions import duration
 from spero.probes import build_probe
 from spero.providers.base import Provider
@@ -45,6 +49,12 @@ MAX_NAMES = 20
 
 Note = Callable[[str, str, str], None]
 T = TypeVar("T")
+
+
+class Verdict(Enum):
+    works = "a reference point answers"
+    lost = "none answers, and that is believed"
+    unknown = "none answers, which proves nothing"
 
 
 @dataclass(slots=True, eq=False)
@@ -84,16 +94,14 @@ class Network:
         self.policy = policy
         self.spec: NetworkSpec | None = policy.network
         specs = self.spec.references if self.spec is not None else []
-        self._references = [_Reference(i, self._question(i - 1)) for i, _ in enumerate(specs, 1)]
+        self._references = [_Reference(i, self._question(spec)) for i, spec in enumerate(specs, 1)]
         self._asked_at: float | None = None
         self._distrust_said = False
 
-    def _question(self, index: int) -> Callable[[], Awaitable[bool]]:
+    def _question(self, spec: ProbeSpec) -> Callable[[], Awaitable[bool]]:
         async def ask() -> bool:
-            assert self.spec is not None
             try:
-                probe = build_probe(self.spec.references[index])
-                return (await probe.check(self.provider())).healthy
+                return (await build_probe(spec).check(self.provider())).healthy
             except Exception:  # no answer, whatever the reason
                 return False
 
@@ -109,30 +117,53 @@ class Network:
         if due and self.lost_since is None:
             self._ask()
 
-    async def is_lost(self) -> bool:
+    async def verdict(self) -> Verdict:
         """Whether this machine has lost its network. Asked when a target fails."""
         if self.lost_since is None:
+            spec = self.spec
             if await asyncio.shield(self._ask()):
-                return False
+                return Verdict.works
+            if self.spec is not spec:  # reloaded meanwhile: the new ones have not answered yet
+                return Verdict.unknown
             if self.lost_since is None:  # not found out by another target meanwhile
                 if not self._trusted():
-                    return False
+                    return Verdict.unknown
                 await self._begin()
-                return True
+                return Verdict.lost
         if self._watcher is None or self._watcher.done():
             self._watcher = self._spawn(self._wait_for_it())
-        return True
+        return Verdict.lost
+
+    async def answered(self, target: str, during: float | None) -> None:
+        """A target answered. ``during`` is ``lost_since`` when that reading began."""
+        if during is None or during != self.lost_since:
+            return
+        back = await asyncio.shield(self._ask())  # the network may only just be back
+        if during != self.lost_since:
+            return
+        if back:
+            await self._back()
+            return
+        for reference in self._references:
+            reference.answered_at = None
+        self._distrust_said = True  # said here
+        detail = (
+            f"{target} answers while no reference point does: the network works, "
+            "failures are reported as usual"
+        )
+        self.note(NETWORK, "error", detail)
+        await self._end(detail)
 
     async def reload(self, policy: Policy) -> None:
         """Follow a reloaded policy."""
         if policy.network == self.spec:
             self.policy = policy
             return
-        await self.close()
-        was_lost, self.lost_since = self.lost_since is not None, None
+        # A round under way is left to end: a target may be waiting for it.
+        self._asking = None
         self._take(policy)
-        if was_lost:
-            await self.outbox.resolve(NETWORK, "the reference points of the policy were changed")
+        if self.lost_since is not None:
+            await self._end("the reference points of the policy were changed")
 
     async def close(self) -> None:
         tasks = list(self._tasks)
@@ -215,10 +246,20 @@ class Network:
             await asyncio.sleep(self.poll_s)
             if await asyncio.shield(self._ask()):
                 break
+        self._watcher = None  # ending: no longer to be cancelled
+        await self._back()
+
+    async def _back(self) -> None:
         assert self.lost_since is not None
         detail = f"back after {duration(self.clock() - self.lost_since)}"
-        self.lost_since = None
         self.note(NETWORK, "info", detail)
+        await self._end(detail)
+
+    async def _end(self, detail: str) -> None:
+        self.lost_since = None
+        if self._watcher is not None:
+            self._watcher.cancel()
+            self._watcher = None
         if self.on_back is not None:
             self.on_back()
         await self.outbox.resolve(NETWORK, detail)
