@@ -554,8 +554,10 @@ even with a key for the model. Logs need one more setting: `kubernetes-logs` in
   identifiers, e-mail addresses, and long hexadecimal or base64 strings.
 - **What can get through.** A secret of an unknown shape, such as a password alone in a
   sentence. The target's name, its provider and `context` are never masked, and nothing
-  looks for people's names, phone numbers, customer numbers or, outside Cloud Run, IP
-  addresses. `SPERO_REDACT_INVESTIGATIONS=0` turns the masking off.
+  looks for people's names, phone numbers, customer numbers or, except for public ones in
+  Cloud Run logs, IP addresses. `SPERO_REDACT_INVESTIGATIONS=0` turns the masking off. The
+  alert itself, sent before the investigation starts, is not masked: see
+  [Data egress and privacy](#data-egress-and-privacy).
 - **What the store keeps.** The `investigation` table has the target, the investigator, the
   dates and the whole report, with the lines it quotes as evidence. The readings themselves
   are not stored. With `watch`, the `events` table says when each one started and the
@@ -717,6 +719,9 @@ It sends states, dates and counters, and the name of the folder a session works 
   `.claude.json`, which holds more than that, and nothing else in it is kept. For Codex it
   is the folder.
 
+CI runs both tools every day in their latest version, on a fake model, to notice when these
+files change (`trials/agent_trial.py`).
+
 ### What the sessions send and keep
 
 Sessions are off by default. What turns them on is a `sessions` block in the policy of
@@ -741,15 +746,13 @@ sends nothing.
   default. A machine that no longer reports keeps its last list until
   `spero token revoke <machine>`, which deletes the machine and its sessions at once.
 - **On the reporting machine**, `~/.local/state/spero` holds hashes of its accounts and, with
-  the Codex hook, a key and the times and hashed commands of the permissions asked. Delete
-  the folder to erase them: the accounts are then numbered afresh.
+  the Codex hook, a key and one file per session, named after the session's identifier. It
+  has, for each permission asked, the time, the hashed command and the process number of
+  Codex. Delete the folder to erase them: the accounts are then numbered afresh.
 
 It follows programs and is not made to evaluate people, but it can show when a person works.
 If a machine is used by someone else, such as an employee, tell them before you turn it on,
 as your local law requires.
-
-CI runs both tools every day in their latest version, on a fake model, to notice when these
-files change (`trials/agent_trial.py`).
 
 ## The state store
 
@@ -808,7 +811,9 @@ turn on:
   remediation params (`env` values are masked), and recorded event details, which can
   include command output. With no key, spero uses the `NullLLM` fallback and sends
   nothing to a model.
-- **Alerts**: a webhook or Slack receives the target name and the failure detail.
+- **Alerts**: the alert channel (webhook, Slack or email) receives the target name and the
+  failure detail. Nothing is masked in that detail, which can include command output: a
+  secret printed by a failing command goes to the channel as it is.
 - **Investigations**: a target with `investigate` hands the failure, its last 20 events
   and your `context` to the program you name, or to the model with the `claude`
   investigator, which also receives what it reads: object, pod state, events, logs if
