@@ -740,8 +740,9 @@ token, and a machine sends nothing until you run `spero report` on it.
   the Codex hook, a key and the times and hashed commands of the permissions asked. Delete
   the folder to erase them: the accounts are then numbered afresh.
 
-It follows programs and is not made to evaluate people. If a machine is used by someone
-else, such as an employee, tell them about it as your local law requires.
+It follows programs and is not made to evaluate people, but it can show when a person works.
+If a machine is used by someone else, such as an employee, tell them before you turn it on,
+as your local law requires.
 
 CI runs both tools every day in their latest version, on a fake model, to notice when these
 files change (`trials/agent_trial.py`).
@@ -808,11 +809,14 @@ turn on:
   and your `context` to the program you name, or to the model with the `claude`
   investigator, which also receives what it reads: object, pod state, events, logs if
   `reads` names them, and the Cloud Run readings you allow. The summary of the report goes
-  to the alert channel. [In detail](#what-an-investigation-sends-and-keeps).
+  to the alert channel. Turning on the reading of logs can send personal data to the
+  provider of the model: check that you may before you do.
+  [In detail](#what-an-investigation-sends-and-keeps).
 - **Agent sessions**: an alert about a session names its machine, its tool, its id and the
   limit it passed, and its name if `show_names` is on.
 - **Session reports**: `spero report` sends the state and the counters of your agent
   sessions, and the names of their folders, to the address you give it.
+  They can show when a person works: tell the people concerned before you turn them on.
   [In detail](#what-the-sessions-send-and-keep).
 - **Fleet**: `spero agent` sends its status and its events to the owner you name.
 - **API pages**: `/docs` and `/redoc`, served by `spero serve` and `spero owner`, make
