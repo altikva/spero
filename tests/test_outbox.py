@@ -170,6 +170,23 @@ async def test_failures_that_follow_each_other_make_one_message() -> None:
     assert "2 earlier failures since 1970-01-01T00:01:00+00:00" in detail
 
 
+async def test_what_is_kept_does_not_grow_with_the_length_of_the_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(outbox_module, "MAX_MISSED", 3)
+    rig = Rig("web", delay=60)
+    rig.channel.up = False
+    for i in range(1, 9):
+        await rig.check(120 * i, web=DOWN)
+        await rig.check(120 * i + 60, web=OK)
+    assert rig.engine.outbox.waiting == ["web"]
+    assert len(rig.engine.outbox._untold["web"].missed) == 3
+    rig.channel.up = True
+    await rig.check(3600, web=DOWN)
+    [(_, _, detail)] = rig.channel.got
+    assert "3 or more earlier failures since 1970-01-01T00:02:00+00:00" in detail
+
+
 async def test_a_target_that_cannot_be_read_is_not_called_failing_later() -> None:
     rig = Rig("web")
     rig.channel.up = False

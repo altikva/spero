@@ -34,6 +34,8 @@ FIRST_DELAY_S = 5.0
 MAX_DELAY_S = 60.0
 # How long a stop waits for the messages still to be sent.
 LAST_TRY_S = 2.0
+# How many earlier failures of a target are counted while nothing can be sent.
+MAX_MISSED = 100
 
 # Takes a target, the kind of an event and its detail.
 Note = Callable[[str, str, str], None]
@@ -91,6 +93,8 @@ class Outbox:
         since = self.clock()
         before = untold.failure
         if before is not None and untold.recovery is not None:
+            if len(untold.missed) >= MAX_MISSED:
+                del untold.missed[1]  # the first one says since when
             untold.missed.append(before.since)
         elif before is not None and before.unread == unread:
             since = before.since  # the same failure, told in other words
@@ -195,6 +199,8 @@ class Outbox:
         more = ""
         if missed:
             times = "1 earlier failure" if len(missed) == 1 else f"{len(missed)} earlier failures"
+            if len(missed) >= MAX_MISSED:
+                times = f"{MAX_MISSED} or more earlier failures"
             more = f"; {times} since {_iso(missed[0])} could not be told either"
         try:
             if recovery is not None:
