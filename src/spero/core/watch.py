@@ -118,6 +118,13 @@ def _add_jobs(
         )
 
 
+def _check_now(scheduler: AsyncIOScheduler, engine: Engine) -> None:
+    """Bring forward the next check of the targets whose failures were held."""
+    for target in engine.policy.targets:
+        if engine.network.concerns(target) and scheduler.get_job(target.name) is not None:
+            scheduler.modify_job(target.name, next_run_time=datetime.now(UTC))
+
+
 def reconcile_scheduler(
     scheduler: AsyncIOScheduler,
     engine: Engine,
@@ -252,6 +259,7 @@ async def watch(
     stop = stop or asyncio.Event()
     scheduler = build_scheduler(engine, policy, store_engine=store_engine, on_outcome=on_outcome)
     scheduler.start()
+    engine.network.on_back = lambda: _check_now(scheduler, engine)
     owned = None
     try:
         if engine.owned is not None:
@@ -296,6 +304,7 @@ async def watch(
             await engine.close_investigations()
             if owned is not None:
                 await owned.close()
+            await engine.network.close()
             await engine.outbox.close()
         finally:  # last, so that it includes how the owned processes ended
             await engine.store_last(store_engine)

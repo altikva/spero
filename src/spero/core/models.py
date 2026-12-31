@@ -156,6 +156,14 @@ class TargetPolicy(BaseModel):
     # acted on. Unset takes the probe's default.
     unready_grace_s: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     investigate: InvestigateSpec | None = None
+    # Reached over the network of this machine. Unset: true for ssh: and k8s: providers.
+    needs_network: bool | None = None
+
+    @property
+    def uses_network(self) -> bool:
+        if self.needs_network is not None:
+            return self.needs_network
+        return self.provider.startswith(("ssh:", "k8s:"))
 
     @property
     def investigate_by(self) -> str:
@@ -218,6 +226,11 @@ class TargetPolicy(BaseModel):
             )
         if not owned:
             return
+        if self.needs_network:
+            raise ValueError(
+                f"target {self.name!r}: an owned process runs on this machine, "
+                "needs_network has no effect on it"
+            )
         if self.remediations:
             raise ValueError(
                 f"target {self.name!r}: an owned process takes no remediations, "
@@ -228,6 +241,29 @@ class TargetPolicy(BaseModel):
                 f"target {self.name!r}: an owned process needs a breaker, "
                 "so that restarts cannot loop without end"
             )
+
+
+class NetworkSpec(BaseModel):
+    """How to know that this machine has lost its network: ask points outside of it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Checked from this machine. A single one that goes down would be taken for a cut.
+    references: list[ProbeSpec] = Field(min_length=2)
+
+    @model_validator(mode="after")
+    def _validate_references(self) -> NetworkSpec:
+        from spero.probes import build_probe
+
+        seen: list[tuple[str, dict[str, object]]] = []
+        for spec in self.references:
+            build_probe(spec)  # raises on unknown type / bad params
+            if spec.type == "owned-process":
+                raise ValueError("network.references: an owned process is no reference point")
+            if (spec.type, spec.params) in seen:
+                raise ValueError("network.references: the same reference point is given twice")
+            seen.append((spec.type, spec.params))
+        return self
 
 
 class Policy(BaseModel):
@@ -242,6 +278,20 @@ class Policy(BaseModel):
     investigation_limits: InvestigationLimits = Field(default_factory=InvestigationLimits)
     # Agent sessions reported by other machines, handled by `spero serve` only.
     sessions: SessionsSpec | None = None
+    # Without it, a cut of this machine's network is one failure per target.
+    network: NetworkSpec | None = None
+
+    @model_validator(mode="after")
+    def _references_are_not_targets(self) -> Policy:
+        """The outage of a target must not be taken for a cut."""
+        for spec in self.network.references if self.network is not None else []:
+            for target in self.targets:
+                if (target.probe.type, target.probe.params) == (spec.type, spec.params):
+                    raise ValueError(
+                        f"network.references has the probe of target {target.name!r}: "
+                        "a reference point must be outside of what is watched"
+                    )
+        return self
 
     @model_validator(mode="after")
     def _unique_target_names(self) -> Policy:
