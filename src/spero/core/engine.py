@@ -255,8 +255,13 @@ class Engine:
         self._flush_upto = 0
         # The batch being written, neither in the list nor in the store yet.
         self._writing: list[Event] = []
-        self._given_up = threading.Event()
+        # The lock settles which came first: the stop giving up, or the batch being
+        # committed. After that nobody knows whether the store took it.
+        self._stop_lock = threading.Lock()
+        self._given_up = False
+        self._committing = False
         self._lost_at_stop = 0
+        self._unsure_at_stop = 0
 
     @property
     def events(self) -> list[Event]:
@@ -1018,7 +1023,8 @@ class Engine:
         """Try once more to store what is waiting, before the process stops.
 
         Gives up after ``timeout`` seconds (None: when the store itself does) and
-        counts what is left as lost. Call ``report_lost`` next to log it.
+        counts what is left as lost, except a batch being committed: the store may
+        still take that one. Call ``report_lost`` next to log both numbers.
         """
         if not isinstance(store_engine, SAEngine):
             return
@@ -1031,18 +1037,26 @@ class Engine:
             if pending or self._persist_failing:
                 last.cancel()
                 break
-        lost = len(self._writing) + len(self._events)
-        if not lost:
+        if not self._writing and not self._events:
             return
-        self._given_up.set()
+        with self._stop_lock:
+            self._given_up = True
+            unsure = len(self._writing) if self._committing else 0
+        lost = len(self._writing) + len(self._events) - unsure
         for flush in self._flushes:
             flush.cancel()
         self._events, self._writing = [], []
         self._dropped += lost
         self._lost_at_stop += lost
+        self._unsure_at_stop += unsure
 
     def report_lost(self) -> None:
-        """Log how many events the stop lost, if any."""
+        """Log how many events the stop lost, or may have lost, if any."""
+        if self._unsure_at_stop:
+            logger.warning(
+                "stopped while the store was taking events: %d may be stored or lost",
+                self._unsure_at_stop,
+            )
         if self._lost_at_stop:
             logger.error(
                 "stopped before the store could take the last events: %d lost, %d since the start",
@@ -1065,14 +1079,17 @@ class Engine:
                 return
             batch, self._events = self._events[:take], self._events[take:]
             self._writing = batch
+            self._committing = False
             dropped_before = self._dropped
 
             def _write() -> None:
                 with session_scope(store_engine) as session:
                     session.add_all(batch)
                     session.flush()
-                    if self._given_up.is_set():  # keep the number reported true
-                        raise _GivenUp
+                    with self._stop_lock:
+                        if self._given_up:  # keep the number reported true
+                            raise _GivenUp
+                        self._committing = True
 
             try:
                 await _in_daemon_thread(_write)
