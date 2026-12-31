@@ -14,11 +14,15 @@ import asyncio
 import json
 from collections.abc import Callable
 
+import httpx
 import pytest
 
 from _fakes import ScriptedProvider
 from spero.alerting import outbox as outbox_module
 from spero.alerting.base import Alerter
+from spero.alerting.webhook import WebhookAlerter
+from spero.api.app import create_app
+from spero.api.supervisor import Supervisor
 from spero.core.engine import Engine
 from spero.core.policy import load_policy_str
 from spero.core.watch import watch
@@ -270,8 +274,120 @@ async def test_a_stop_tries_once_more_then_says_what_is_lost(
     async with asyncio.timeout(2):
         await task
     assert rig.channel.names() == ([("fire", "web")] if back else [])
-    assert ("could not be sent: web" in caplog.text) is not back
-    assert len(rig.notes("stopped before the alert")) == (0 if back else 1)
+    assert ("did not confirm: web" in caplog.text) is not back
+    assert len(rig.notes("stopped before the channel confirmed")) == (0 if back else 1)
+
+
+async def test_a_stop_does_not_send_twice_what_is_on_its_way() -> None:
+    rig = Rig("web")
+    rig.channel.gate = asyncio.Event()
+    check = asyncio.create_task(rig.check(60, web=DOWN))
+    await _until(lambda: rig.channel.tries == 1)
+    check.cancel()  # what the scheduler does to a check under way when it stops
+    closing = asyncio.create_task(rig.engine.outbox.close())
+    await asyncio.sleep(0.02)
+    rig.channel.gate.set()
+    await closing
+    assert rig.channel.names() == [("fire", "web")]
+    assert rig.channel.tries == 1
+    assert rig.engine.outbox.waiting == []
+
+
+async def test_stopping_the_server_tries_once_more_too() -> None:
+    rig = Rig("web")
+    rig.channel.up = False
+    supervisor = Supervisor(rig.engine.policy, alerter=rig.channel)
+    supervisor.engine.provider_factory = lambda _: ScriptedProvider(lambda _argv: DOWN)
+    supervisor.engine.outbox.first_delay_s = 60
+    app = create_app(supervisor=supervisor)
+    async with app.router.lifespan_context(app):  # what `spero serve` runs
+        await _until(lambda: bool(supervisor.engine.outbox.waiting))
+        rig.channel.up = True
+        assert rig.channel.got == []
+    assert rig.channel.names() == [("fire", "web")]
+
+
+async def test_a_recovery_refused_before_a_new_failure_is_told_with_it() -> None:
+    rig = Rig("web")
+    await rig.check(60, web=DOWN)
+    rig.channel.up = False
+    await rig.check(120, web=OK)
+    await rig.check(180, web=DOWN)
+    rig.channel.up = True
+    await _until(lambda: not rig.engine.outbox.waiting)
+    assert rig.channel.names() == [("fire", "web"), ("fire", "web")]
+    detail = rig.channel.got[-1][2]
+    assert "since 1970-01-01T00:03:00+00:00" in detail
+    assert "it had recovered at 1970-01-01T00:02:00+00:00, which was not told" in detail
+
+
+class Receiver:
+    """A web address that reads each message, counts it, then answers in its own way."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, status: int | None) -> None:
+        self.status = status  # None: too slow to answer
+        self.events: list[str] = []
+        transport = httpx.MockTransport(self._receive)
+        client = httpx.AsyncClient
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=transport, **kw))
+
+    def _receive(self, request: httpx.Request) -> httpx.Response:
+        self.events.append(json.loads(request.content)["event"])
+        if self.status is None:
+            raise httpx.ReadTimeout(f"no answer from {request.url}", request=request)
+        return httpx.Response(self.status, headers={"Location": "/seen"})
+
+
+@pytest.mark.parametrize(("status", "why"), [(None, "ReadTimeout"), (302, "HTTP 302")])
+async def test_a_message_that_may_have_arrived_is_not_sent_without_end(
+    status: int | None,
+    why: str,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    receiver = Receiver(monkeypatch, status)
+    rig = Rig("web")
+    rig.engine.outbox.alerter = WebhookAlerter("https://hooks.example.com/secret")
+    await rig.check(60, web=DOWN)
+    await _until(lambda: not rig.engine.outbox.waiting)
+    assert receiver.events == ["fire"] * 3
+    await asyncio.sleep(0.1)  # far more than the delay between two tries
+    await rig.check(120, web=OK)
+    await _until(lambda: not rig.engine.outbox.waiting)
+    await asyncio.sleep(0.1)
+    assert receiver.events == ["fire"] * 3 + ["resolve"] * 3
+    assert len(rig.notes(f"sent 3 times, not sent again: {why}")) == 2
+    assert not rig.notes("alert not sent")
+    assert not rig.notes("has been sent")
+    assert why in caplog.text
+    assert "/secret" not in caplog.text
+
+
+async def test_a_refusal_is_tried_again_and_logged_with_its_code(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receiver = Receiver(monkeypatch, 503)
+    rig = Rig("web", delay=0.001)
+    rig.engine.outbox.alerter = WebhookAlerter("https://hooks.example.com/secret")
+    await rig.check(60, web=DOWN)
+    await _until(lambda: len(receiver.events) > 5)
+    receiver.status = 200
+    await _until(lambda: not rig.engine.outbox.waiting)
+    assert rig.notes("alert not sent, will try again: HTTP 503")
+    assert "HTTP 503" in caplog.text
+    assert "/secret" not in caplog.text
+
+
+async def test_a_stop_does_not_send_again_what_may_have_arrived(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    receiver = Receiver(monkeypatch, 302)
+    rig = Rig("web", delay=60)
+    rig.engine.outbox.alerter = WebhookAlerter("https://hooks.example.com/secret")
+    await rig.check(60, web=DOWN)
+    await rig.engine.outbox.close()
+    assert receiver.events == ["fire"]
+    assert rig.notes("stopped before the channel confirmed")
 
 
 async def test_a_channel_that_raises_does_not_hold_the_remediation() -> None:

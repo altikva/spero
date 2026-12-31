@@ -15,9 +15,8 @@ so a flaky Slack never stalls or crashes the supervision loop.
 
 from __future__ import annotations
 
-import httpx
-
-from spero.alerting.base import Alerter, brief, where_to_read
+from spero.alerting.base import Alerter, Delivery, brief, where_to_read
+from spero.alerting.http import post
 from spero.investigators.base import Report
 
 # A bounded timeout so a hung endpoint can never stall a supervision cycle.
@@ -29,13 +28,13 @@ class SlackAlerter(Alerter):
         self.url = url
         self.timeout = timeout
 
-    async def fire(self, target: str, detail: str) -> bool:
+    async def fire(self, target: str, detail: str) -> Delivery:
         return await self._post(f":rotating_light: *{target}* is unhealthy: {detail}")
 
-    async def unread(self, target: str, detail: str) -> bool:
+    async def unread(self, target: str, detail: str) -> Delivery:
         return await self._post(f":grey_question: *{target}* could not be read: {detail}")
 
-    async def resolve(self, target: str, detail: str) -> bool:
+    async def resolve(self, target: str, detail: str) -> Delivery:
         return await self._post(f":white_check_mark: *{target}* recovered: {detail}")
 
     async def report(self, target: str, report: Report, *, recovered: bool = False) -> None:
@@ -43,15 +42,8 @@ class SlackAlerter(Alerter):
         since = " (recovered since)" if recovered else ""
         await self._post(f":mag: *{target}*{since} ({report.status.value}): {text}")
 
-    async def _post(self, text: str) -> bool:
-        """Whether the message went through."""
+    async def _post(self, text: str) -> Delivery:
         # A detail can hold what a program or a web site answered, and a summary can quote
         # a log: escaped, they cannot mention people or hide a link.
         text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                answer = await client.post(self.url, json={"text": text})
-        except httpx.HTTPError:
-            # Slack unreachable or slow. Drop the message; supervision continues.
-            return False
-        return answer.is_success
+        return await post(self.url, {"text": text}, self.timeout)

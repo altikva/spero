@@ -23,6 +23,7 @@ from spero.alerting import (
     WebhookAlerter,
     make_alerter,
 )
+from spero.alerting.base import Delivery
 from spero.config import Settings
 
 WEBHOOK_URL = "https://hooks.example.com/spero"
@@ -68,10 +69,35 @@ async def test_webhook_fire_posts_expected_payload(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("make", [WebhookAlerter, SlackAlerter])
-@pytest.mark.parametrize(("status", "sent"), [(200, True), (404, False), (503, False)])
+@pytest.mark.parametrize(
+    ("status", "sent"), [(200, True), (204, True), (302, None), (404, False), (503, False)]
+)
 async def test_says_whether_the_message_went_through(monkeypatch, make, status, sent) -> None:
     _patch_client(monkeypatch, _capture([], status))
-    assert await make(WEBHOOK_URL).fire("nginx", "down") is sent
+    why = "" if sent else f"HTTP {status}"
+    assert await make(WEBHOOK_URL).fire("nginx", "down") == Delivery(sent, why)
+
+
+@pytest.mark.parametrize("make", [WebhookAlerter, SlackAlerter])
+@pytest.mark.parametrize(
+    ("error", "sent"),
+    [
+        (httpx.ConnectError, False),
+        (httpx.ConnectTimeout, False),
+        (httpx.ReadTimeout, None),
+        (httpx.ReadError, None),
+        (httpx.WriteError, None),
+        (httpx.RemoteProtocolError, None),
+    ],
+)
+async def test_a_message_that_left_without_an_answer_may_have_arrived(
+    monkeypatch, make, error, sent
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise error(f"cannot reach {WEBHOOK_URL}", request=request)
+
+    _patch_client(monkeypatch, httpx.MockTransport(handler))
+    assert await make(WEBHOOK_URL).resolve("nginx", "up") == Delivery(sent, error.__name__)
 
 
 async def test_webhook_resolve_posts_expected_payload(monkeypatch) -> None:

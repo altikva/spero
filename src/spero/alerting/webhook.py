@@ -15,9 +15,8 @@ rest of the alerting layer degrades.
 
 from __future__ import annotations
 
-import httpx
-
-from spero.alerting.base import Alerter, brief
+from spero.alerting.base import Alerter, Delivery, brief
+from spero.alerting.http import post
 from spero.investigators.base import Report
 
 # A bounded timeout so a hung endpoint can never stall a supervision cycle.
@@ -29,16 +28,16 @@ class WebhookAlerter(Alerter):
         self.url = url
         self.timeout = timeout
 
-    async def fire(self, target: str, detail: str) -> bool:
+    async def fire(self, target: str, detail: str) -> Delivery:
         return await self._post({"event": "fire", "target": target, "detail": detail})
 
-    async def unread(self, target: str, detail: str) -> bool:
+    async def unread(self, target: str, detail: str) -> Delivery:
         # Still a "fire": a receiver that knows no other event keeps being told.
         return await self._post(
             {"event": "fire", "target": target, "detail": detail, "unread": True}
         )
 
-    async def resolve(self, target: str, detail: str) -> bool:
+    async def resolve(self, target: str, detail: str) -> Delivery:
         return await self._post({"event": "resolve", "target": target, "detail": detail})
 
     async def report(self, target: str, report: Report, *, recovered: bool = False) -> None:
@@ -52,13 +51,5 @@ class WebhookAlerter(Alerter):
             }
         )
 
-    async def _post(self, payload: dict[str, object]) -> bool:
-        """Whether the message went through."""
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                answer = await client.post(self.url, json=payload)
-        except httpx.HTTPError:
-            # Endpoint unreachable, timed out, or refused. Drop the alert and
-            # let supervision continue; alerting is never allowed to crash it.
-            return False
-        return answer.is_success
+    async def _post(self, payload: dict[str, object]) -> Delivery:
+        return await post(self.url, payload, self.timeout)

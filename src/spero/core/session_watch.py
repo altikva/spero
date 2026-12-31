@@ -18,7 +18,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from spero.alerting.base import Alerter, NullAlerter
+from spero.alerting.base import Alerter, NullAlerter, delivery
 from spero.core.sessions import (
     LOST,
     MAX_REPORTS_PER_MINUTE,
@@ -154,7 +154,8 @@ class SessionWatch:
         self._unsent.pop(key, None)
         send = self.alerter.fire if event == "fire" else self.alerter.resolve
         try:
-            why = "refused or not answered" if await send(key, detail) is False else None
+            answer = delivery(await send(key, detail))
+            why = None if answer.sent else answer.why
         except Exception as exc:
             why = type(exc).__name__  # its text can hold the address, which is a secret
         if why is None:
