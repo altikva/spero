@@ -192,6 +192,7 @@ async def test_a_crash_is_restarted_within_a_second(box: Box) -> None:
         await until(box.pids)
         os.kill(box.pids()[0], signal.SIGKILL)
         await until(lambda: len(box.pids()) == 2, timeout=1.0)
+        await until(lambda: box.alerter.fired)  # sent once the process is started
         assert len(box.alerter.fired) == 1
         assert "was killed by SIGKILL" in box.alerter.fired[0]
         assert box.alerter.resolved == []  # not before it has stayed up
